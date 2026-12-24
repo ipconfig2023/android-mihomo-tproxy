@@ -59,7 +59,9 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("DUMMY_A", r.stdout + r.stderr)
         self.assertNotIn("DUMMY_B", r.stdout + r.stderr)
-        cfg = yaml.safe_load((self.out / "runtime.yaml").read_text(encoding="utf-8"))
+        rendered = (self.out / "runtime.yaml").read_text(encoding="utf-8")
+        self.assertTrue(rendered.startswith("# tproxy-runtime: generated-by-render-config-v1\n"))
+        cfg = yaml.safe_load(rendered)
         self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj"])
         self.assertEqual({p["interval"] for p in cfg["proxy-providers"].values()}, {86400})
         self.assertEqual({p["proxy"] for p in cfg["proxy-providers"].values()}, {"DIRECT"})
@@ -88,6 +90,15 @@ class RenderConfigTests(unittest.TestCase):
         r = self.render("--subscription-url", "https://your-airport.example/sub?token=YOUR_SUBSCRIPTION_TOKEN")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("placeholder", r.stdout + r.stderr)
+
+    def test_api_secret_must_be_32_hex_characters(self):
+        base = ("--subscription-url", "https://a.example/sub?token=DUMMY_A")
+        for bad in ("short", "z" * 32, "abc123!@#abc123!@#abc123!@#abc123"):
+            r = self.render(*base, "--secret", bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("32 hexadecimal", r.stdout + r.stderr)
+        r = self.render(*base, "--secret", "A1B2C3D4E5F60718293A4B5C6D7E8F90")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class BuildHardeningTests(unittest.TestCase):
@@ -143,7 +154,9 @@ class StaticSecurityAssertions(unittest.TestCase):
     def test_status_never_embeds_secret_field(self):
         ctl = self.read("module/ctl.sh")
         self.assertNotIn('"secret":"%s"', ctl)
-        self.assertIn("get-api-secret)", ctl)
+        self.assertNotIn("get-api-secret)", ctl)
+        self.assertIn("mihomo_api_proxy", ctl)
+        self.assertIn("allowlisted", ctl)
         self.assertIn("apiSecretConfigured", ctl)
 
     def test_runtime_files_never_edited_with_sed(self):
@@ -170,6 +183,17 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("hotspotClients", ctl)
         self.assertIn("热点", docs)
         self.assertIn("REJECT", docs)
+
+    def test_secret_is_hex_and_redactor_is_literal(self):
+        render = self.read("scripts/render-config.py")
+        redact = self.read("module/redact.awk")
+        self.assertIn("[0-9a-fA-F]{32}", render)
+        self.assertIn("index(rest, secret)", redact)
+        self.assertNotIn('gsub(secret,', redact)
+
+    def test_runtime_requires_renderer_provenance_marker(self):
+        self.assertIn("RUNTIME_MARKER", self.read("module/lib.sh"))
+        self.assertIn("generated-by-render-config-v1", self.read("scripts/render-config.py"))
 
 
 if __name__ == "__main__":

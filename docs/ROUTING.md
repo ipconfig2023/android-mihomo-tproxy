@@ -144,21 +144,21 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 
 ## 配置生成、语义校验与热切换
 
-- `raw.yaml` 是用户/订阅层的源配置，不被运行脚本改写。`runtime.yaml` 是由 `render-config.py` 在 profile 提交阶段生成的独立运行配置。
+- `raw.yaml` 是用户/订阅层的源配置，不被运行脚本改写。`runtime.yaml` 只信任由 `render-config.py` 在 profile 提交阶段生成的独立运行配置：生成文件首行带 provenance 标记 `# tproxy-runtime: generated-by-render-config-v1`，设备端校验器缺少该标记就拒绝启动/提交。手写或第三方的复杂 YAML 不会被当作可信 runtime；Python 渲染阶段已用 PyYAML 完整解析/序列化，设备端 AWK 校验只是针对固定字段的 fail-closed 第二道防线。
 - `ctl.sh commit-profile` / `write-profile ... runtime` / `test-config` 都会调用 `validate_runtime_semantics`；`start_mihomo()` 启动前再用同一校验器检查，不通过就不会启动内核或修改 Private DNS。
-- 强制约束至少包括：`mode: rule`、`tproxy-port: 7893`、`mixed-port: 7890`、`port/socks-port/redir-port: 0`、`allow-lan: false`、`bind-address: 127.0.0.1`、`ipv6: false`、`external-controller: 127.0.0.1:19093`、`tun.enable: false`、`dns.enable: true`、`dns.ipv6: false`、`dns.listen: 127.0.0.1:1053`，以及 `secret` 必须与设备 `/data/adb/tproxy_meta/secret` 一致。校验失败返回非零并给出具体字段。
+- 强制约束至少包括：`mode: rule`、`tproxy-port: 7893`、`mixed-port: 7890`、`port/socks-port/redir-port: 0`、`allow-lan: false`、`bind-address: 127.0.0.1`、`ipv6: false`、`external-controller: 127.0.0.1:19093`、`tun.enable: false`、`dns.enable: true`、`dns.ipv6: false`、`dns.listen: 127.0.0.1:1053`，以及 `secret` 必须为 **恰好 32 位十六进制** 且与设备 `/data/adb/tproxy_meta/secret` 一致。校验失败返回非零并给出具体字段。`render-config.py --secret` 同样只接受 32 位十六进制；默认随机生成同格式值。
 - `service.sh` 与 `lib.sh` 不再用 `sed -i` 修改任何 `raw.yaml`/`runtime.yaml`。`ctl.sh set PROXY_MODE rule|global|direct` 保存 `state.conf` 后，若 mihomo 存活则通过带 Bearer secret 的 loopback API `PATCH /configs {"mode":"..."}` 即时切换；API 失败则把内存状态回滚为原值并返回错误。下次启动时按 `state.conf` 的 `PROXY_MODE` 对内核应用，运行文件保持原样。
 
 ## 状态、密钥与日志
 
 - `ctl.sh status` 的 JSON 不再包含 `secret` 字段；只报告 `apiSecretConfigured` 布尔值、端口、模式、接口、IPv6/热点策略等。状态文本用完整 JSON 字符串转义（反斜杠、引号、CR、LF、TAB 及控制字符），恶意 SSID/错误文本不会破坏 JSON。
-- 需要认证本机控制 API 的 root 集成显式调用 `ctl.sh get-api-secret`（仅 uid 0，stdout 只输出文件内容）。正常状态、日志、`action.sh` 都不会打印它。
-- `module/redact.awk` 在日志落盘前把 URL 查询串整体替换为 `https://[REDACTED_URL]`、清理 `token/access_token/password/...=` 参数、Bearer/Basic 凭证和本地 API secret 字面值。mihomo 的 stdout/stderr 经 FIFO 交给独立的 awk 脱敏进程；daemon.log、last_error、`ctl logs` 也走同一脱敏规则。旧日志在下次启动时先清洗再轮转。
-- 日志器是外部进程启动并显式关闭锁 fd，防止后台 shell 函数继承 `op.lock`/`daemon.lock` 导致 ctl/卸载卡死。
+- `ctl.sh` 不再提供返回 API secret 的命令。控制器 App 统一调用受限的 `ctl.sh api <operation>`：支持 `version`、`configs`、`proxies`、`providers`、`rules`、`connections`（GET）、`close-connections`（DELETE）以及 `refresh <provider>`（PUT）。操作名与 provider 名走白名单校验，不接受调用者提供的任意 URL、HTTP 方法、请求头或请求体；认证头只存在于 ctl 内部的 curl 参数中，响应体返回给调用者的是 mihomo 数据而不是 Secret。正常状态、日志、`action.sh` 都不会打印 Secret。
+- `module/redact.awk` 在日志落盘前把 URL 查询串整体替换为 `https://[REDACTED_URL]`、清理 `token/access_token/password/...=` 参数、Bearer/Basic 凭证和本地 API secret 字面值。Secret 通过 `index()` 做字面量替换，不作为正则表达式执行；渲染器和设备端校验也把 Secret 限制为 32 位十六进制，形成双重防护。mihomo 的 stdout/stderr 经 FIFO 交给独立的 awk 脱敏进程；daemon.log、last_error、`ctl logs` 也走同一脱敏规则。旧日志在下次启动时先清洗再轮转。
+- 日志器是外部进程启动并显式关闭锁 fd，防止后台 shell 函数继承 `op.lock`/`daemon.lock` 导致 ctl/卸载卡死。启动 mihomo 前先等待 redactor 健康检查通过（进程存活且 `/proc/PID/cmdline` 含本模块的 `redact.awk` 路径并经过短暂稳定期）；redactor 启动失败时立即中止，避免 mihomo 阻塞在 FIFO 打开上。mihomo 监听端口就绪后还会再次确认 redactor 存活，若期间退出则回滚启动。停止时同样先校验 cmdline 归属，绝不根据 PID 文件里的裸数字 kill 可能复用的无关 PID。
 
 ## 启动、回滚与卸载
 
-- `start_mihomo` 启动前做 preflight：必需二进制/工具存在、state 模式合法、runtime 语义校验通过、内核 iptables 有 TPROXY target。
+- `start_mihomo` 启动前做 preflight：必需二进制/工具、`redact.awk` 存在、state 模式合法、runtime 标记与语义校验通过、内核 iptables 有 TPROXY target。
 - 任何启动失败、模式应用失败、规则安装/自检失败都会走同一个 `rollback_runtime()`：`teardown_rules`（含 IPv6 与 ip rule/table）→`stop_mihomo`→`restore_private_dns`→runtime.state=`error`。`install_rules` 自身失败也会先清理半成品规则再返回。
 - `service.sh` 同时捕获 `EXIT/TERM/INT/HUP`，清理函数幂等；崩溃的 mihomo 进程由守护循环在下一次 reconcile 重新拉起，备份的 Private DNS 原值在恢复期间保留。
 - `uninstall.sh` 调用统一的 `stop_daemon()`（校验 `/proc/PID/cmdline` 后 TERM、超时升级 KILL，不依赖未定义变量），再在操作锁保护下执行同一个 `cleanup_runtime_locked()`：撤销 TPROXY 规则、停止 mihomo、恢复 Private DNS。即使 daemon 被 KILL 或锁不可用也会执行幂等清理。

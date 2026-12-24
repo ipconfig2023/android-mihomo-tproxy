@@ -44,13 +44,14 @@ export MOCK_CMD_LOG="$LOG"
 export MOCK_CMD_LIST="$ROOT/packages.uids"
 export MOCK_VPN_COMPONENTS="$ROOT/vpn.components"
 export MOCK_READLINK_AS_BIN="$MOD/bin/mihomo"
-unset MOCK_CURL_FAIL MOCK_IPT_FAIL_ON MOCK_SETTINGS_FAIL_OFF MOCK_IP6T_FAIL_ON MOCK_WIFI_LINE_FILE || true
+unset MOCK_CURL_FAIL MOCK_IPT_FAIL_ON MOCK_SETTINGS_FAIL_OFF MOCK_IP6T_FAIL_ON MOCK_WIFI_LINE_FILE MOCK_REDACTOR_FAIL || true
 
 SECRET="0123456789abcdef0123456789abcdef"
 printf '%s' "$SECRET" > "$DATA/secret"
 chmod 600 "$DATA/secret"
 
 cat > "$ROOT/runtime.good.yaml" <<'YAML'
+# tproxy-runtime: generated-by-render-config-v1
 mode: rule
 tproxy-port: 7893
 mixed-port: 7890
@@ -143,6 +144,12 @@ expect_bad "wrong dns.listen" 's/^  listen: 127.0.0.1:1053$/  listen: 127.0.0.1:
 expect_bad "public external-controller" 's/^external-controller: 127.0.0.1:19093$/external-controller: 0.0.0.0:19093/'
 expect_bad "wrong mixed-port" 's/^mixed-port: 7890$/mixed-port: 7891/'
 expect_bad "secret mismatch" 's/^secret: .*/secret: 00000000000000000000000000000000/'
+tail -n +2 "$ROOT/good.yaml" > "$ROOT/bad.yaml"
+if /bin/sh -c '. "$1/lib.sh"; validate_runtime_semantics "$2"' sh "$MOD" "$ROOT/bad.yaml" >/dev/null 2>&1; then fail "runtime without renderer provenance marker accepted"; fi
+pass "rejects runtime without renderer provenance marker"
+sed "s/^secret: .*/secret: 'zzzz-not-hex-not-allowed-000000000'/" "$ROOT/good.yaml" > "$ROOT/bad.yaml"
+if /bin/sh -c '. "$1/lib.sh"; validate_runtime_semantics "$2"' sh "$MOD" "$ROOT/bad.yaml" >/dev/null 2>&1; then fail "non-hex API secret accepted"; fi
+pass "rejects non-hex API secret"
 
 echo "[2] UID resolution: cmd package -U preferred, packages.list fallback"
 uids=$(/bin/sh -c '. "$1/lib.sh"; read_pkg_uids "$2"' sh "$MOD" "$ROOT/uids.conf")
@@ -176,6 +183,31 @@ if MOCK_SETTINGS_FAIL_OFF=1 /bin/sh -c '. "$1/lib.sh"; apply_private_dns' sh "$M
 assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "failed apply rolled back original"
 [ ! -e "$DATA/private_dns.backup" ] || fail "backup left after failed apply rollback"
 pass "settings put failure rolls back original"
+
+echo "[3b] redactor PID ownership and FIFO startup health"
+# A stale/reused numeric PID in the redactor pidfile must never be signalled.
+sleep 30 &
+UNRELATED_PID=$!
+printf '%s\n' "$UNRELATED_PID" > "$DATA/run/mihomo.redactor.pid"
+/bin/sh -c '. "$1/lib.sh"; stop_mihomo' sh "$MOD"
+if ! kill -0 "$UNRELATED_PID" 2>/dev/null; then fail "stop_mihomo killed an unrelated PID from a stale redactor pidfile"; fi
+kill "$UNRELATED_PID" 2>/dev/null || true
+wait "$UNRELATED_PID" 2>/dev/null || true
+[ ! -e "$DATA/run/mihomo.redactor.pid" ] || fail "stale redactor pidfile not removed"
+pass "redactor PID is validated by cmdline; unrelated PID untouched"
+
+# If the redactor cannot start, startup aborts before launching mihomo and
+# before it can block opening the FIFO.
+write_state 1 rule
+set_dns_original
+reset_runtime_files
+if MOCK_REDACTOR_FAIL=1 /bin/sh -c '. "$1/lib.sh"; reconcile 1' sh "$MOD" >/dev/null 2>&1; then fail "startup succeeded with dead log redactor"; fi
+assert_eq "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" "error" "redactor failure state"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "redactor failure restores DNS"
+[ ! -e "$DATA/run/mihomo.pid" ] || fail "mihomo pidfile created despite dead redactor"
+[ ! -e "$DATA/run/mihomo.redactor.pid" ] || fail "dead redactor pidfile not cleaned"
+[ ! -e "$DATA/run/mihomo.log.fifo" ] || fail "FIFO left behind after redactor failure"
+pass "dead FIFO reader aborts startup without blocking or leaking state"
 
 echo "[4] daemon lifecycle, rules, status JSON, hot mode change, crash recovery"
 write_state 1 rule
@@ -217,9 +249,21 @@ assert d["activeInterface"]=="testif0" and d["ipv4Address"]=="192.0.2.10" and d[
 assert d["vpnBypassCount"]==1
 ' || fail "status JSON assertions"
 pass "status JSON has no secret and reports policy/interface correctly"
-got=$(/bin/sh "$MOD/ctl.sh" get-api-secret)
-assert_eq "$got" "$SECRET" "explicit root-only secret interface"
-pass "get-api-secret explicit interface"
+# The secret is never returned to controller callers; ctl.sh performs only
+# allowlisted API operations on their behalf.
+if /bin/sh "$MOD/ctl.sh" get-api-secret >/dev/null 2>&1; then fail "removed get-api-secret command still exists"; fi
+api_out=$(/bin/sh "$MOD/ctl.sh" api version)
+assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","mode":"rule"}' "ctl api version body"
+case "$api_out" in *"$SECRET"*) fail "ctl api output leaked the API secret";; esac
+: > "$LOG"
+api_out=$(/bin/sh "$MOD/ctl.sh" api refresh mj)
+assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","mode":"rule"}' "ctl api refresh body"
+grep -Fq -- "-X PUT" "$LOG" || fail "ctl api refresh did not use PUT"
+grep -Fq -- "/providers/proxies/mj" "$LOG" || fail "ctl api refresh path"
+before=$(wc -l < "$LOG")
+if /bin/sh "$MOD/ctl.sh" api refresh '../bad' >/dev/null 2>&1; then fail "ctl api refresh accepted traversal"; fi
+assert_eq "$(wc -l < "$LOG")" "$before" "invalid provider must not reach curl"
+pass "restricted ctl api gateway; no command returns the API secret"
 
 # Hostile SSID must still yield parseable JSON and preserve characters.
 python3 - "$ROOT/ssid.txt" <<'PY'

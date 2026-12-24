@@ -2,7 +2,12 @@
 # Host-test shim for the few BusyBox applets the module uses.
 cmd="$1"; shift
 case "$cmd" in
-  awk) exec gawk "$@" ;;
+  awk)
+    if [ "${MOCK_REDACTOR_FAIL:-0}" = "1" ]; then
+      case "$*" in *redact.awk*) exit 1 ;; esac
+    fi
+    exec gawk "$@"
+    ;;
   mkfifo) exec mkfifo "$@" ;;
   setuidgid)
     shift || exit 1

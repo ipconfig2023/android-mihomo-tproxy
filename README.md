@@ -102,10 +102,12 @@ python scripts/render-config.py \
 生成：
 
 - 订阅地址默认只接受 `https://`；明文 `http://` 会被拒绝，只有显式 `--allow-http` 才放行（本地测试用，token 不应明文传输）。
-- `build/runtime.yaml`：真实订阅 URL 写入 `proxy-providers.ovo.url` / `mj.url`，两个 provider 都是 `interval: 86400`、`proxy: DIRECT`、HTTPS 健康检查、自动剔除流量/到期等伪节点；API secret 随机生成。
+- `build/runtime.yaml`：真实订阅 URL 写入 `proxy-providers.ovo.url` / `mj.url`，两个 provider 都是 `interval: 86400`、`proxy: DIRECT`、HTTPS 健康检查、自动剔除流量/到期等伪节点；API secret 随机生成且固定为 32 位十六进制；首行写入 `# tproxy-runtime: generated-by-render-config-v1` provenance 标记，设备端只接受带该标记的渲染产物。
 - `build/secret`：同一条 API secret，用于写入手机 `/data/adb/tproxy_meta/secret`。
 
 第二个订阅可省略：脚本会删除 `mj` provider 及所有组里的 `mj` 引用，得到合法的单 provider 配置。`build/` 已被 `.gitignore` 忽略，脚本不会打印 URL 或 secret。
+
+> **从 v2.1.0 升级到 v2.1.1：** 新模块只接受带 provenance 标记的渲染产物。请用新版 `render-config.py` 重新生成 `runtime.yaml` 与 `secret` 并同时覆盖手机上的两个文件（可传 `--secret` 沿用旧 secret，或使用新随机值），再 `ctl.sh reload`。旧版无标记的 runtime 会被 preflight 拒绝，这是有意的 fail-closed 行为。
 
 模板中的主选择默认是 `🔰 节点选择 → ♻️ 自动选择`（`url-test`，每 300 秒测 `https://www.gstatic.com/generate_204`）。所有组同时 `use: [ovo, mj]`，节点改名/增删后分组无需改动。实测双订阅共 57 个真实节点（16 + 41），自动选择会在两个机场之间挑选当时最低延迟的存活节点，如香港/日本节点。
 
@@ -222,7 +224,7 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 - 下列文件/目录绝不进 git：`build/`、`runtime*.yaml`、`secret`、`*_provider.yaml`、`*_url.txt`、实际 `whitelist.conf`/`blacklist.conf`/`state.conf`、从手机拉取的 `config.yaml` / `profiles/` / `database.sqlite*` / `FlutterSharedPreferences.xml`。`.gitignore` 已覆盖这些名称。
 - `.gitignore` 只是防误提交，不是加密。推送前仍应运行密钥扫描（如 `gitleaks detect`）并检查 `git diff --cached`。
 - 若订阅 token 曾出现在截图、日志、公开仓库或聊天记录中，去机场面板重置订阅 token，然后重新渲染部署。
-- `render-config.py` 生成的 API secret 只用于本机 `127.0.0.1:19093` 控制接口。`ctl.sh status` 的 JSON **不包含 secret**（只有 `apiSecretConfigured` 布尔值）；root 集成需要时显式调用 `ctl.sh get-api-secret`，不要把该命令输出发给别人。
+- `render-config.py` 生成的 API secret 只用于本机 `127.0.0.1:19093` 控制接口。`ctl.sh status` 的 JSON **不包含 secret**（只有 `apiSecretConfigured` 布尔值）；控制器 App 通过受限的 `ctl.sh api <operation>` 网关访问代理内核，由 ctl 在内部附加认证头，secret 不会经 stdout 返回给调用者。支持 `version|configs|proxies|providers|rules|connections|close-connections|refresh <provider>`，不接受任意 URL/方法/请求体。
 - 实际应用白名单能反映安装了哪些 App；本仓库的 `config/whitelist.conf.example` 只是通用示例。
 - 本方案解决“系统 VPN 标记 / tun 网卡 / DNS 特征”这类检测；root 本身是另一类检测面，需要 Shamiko、Zygisk 隐藏、Hide My Applist 等独立配置，本仓库不涉及。
 - 不要同时启动 FlClash 等基于 `VpnService` 的客户端；一旦它建立 VPN，系统会重新出现 VPN 网络与状态栏图标。
@@ -233,12 +235,12 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 
 1. **Private DNS 可逆保管**：`apply_private_dns()` 修改前备份原 `private_dns_mode` 与原 `private_dns_specifier`，运行期间设 mode=off；`restore_private_dns()` 在 stop、uninstall、Wi-Fi auto-sleep、启动/规则失败时恢复原值（原值为 null 用 `settings delete`），失败则保留备份重试。
 2. **生命周期统一与清理**：`stop_daemon()` 校验 PID/cmdline 后 TERM 等待并可按需 KILL；`cleanup_runtime_locked()` 统一撤销 iptables/ip6tables/ip rule、停止 mihomo/日志进程、恢复 DNS；`uninstall.sh` 不再依赖未定义 `dpid`；`service.sh` 捕获 `EXIT/TERM/INT/HUP` 且清理幂等；mihomo 崩溃后守护循环自动重启。
-3. **状态接口安全**：`ctl.sh status` 移除 `secret` 字段；新增仅 root 的 `get-api-secret` 显式读取接口；JSON 转义覆盖引号、反斜杠、CR/LF/TAB 与控制字符。
+3. **状态接口安全**：`ctl.sh status` 移除 `secret` 字段；不再提供返回 secret 的通用命令，改为受限 `ctl.sh api` 网关（只允许固定只读/已知操作，认证留在 ctl 内部）；JSON 转义覆盖引号、反斜杠、CR/LF/TAB 与控制字符。
 4. **PROXY_MODE 热切换**：`ctl.sh set PROXY_MODE` 通过 loopback API `PATCH /configs {"mode":...}` 即时生效并持久化到 state，失败回滚；不再 `sed -i` 修改 `runtime.yaml`。启动阶段也不再改写任何用户配置。
-5. **配置生成/语义校验**：raw 配置保持只读；runtime 是由模板渲染的独立派生文件。`commit-profile`、`write-profile runtime`、`test-config`、启动 preflight 都强制校验 `mode: rule`、`tproxy-port: 7893`、`mixed-port: 7890`、`dns.listen: 127.0.0.1:1053`、`external-controller: 127.0.0.1:19093`、`tun.enable: false`、`ipv6: false`、`dns.ipv6: false`、`allow-lan: false`、secret 一致性等；缺字段/端口被改/公网监听/secret 不匹配都拒绝。
+5. **配置生成/语义校验**：raw 配置保持只读；runtime 是由 PyYAML 渲染的独立派生文件，首行带 `generated-by-render-config-v1` provenance 标记，设备端只信任带标记的文件。`commit-profile`、`write-profile runtime`、`test-config`、启动 preflight 都强制校验该标记以及 `mode: rule`、`tproxy-port: 7893`、`mixed-port: 7890`、`dns.listen: 127.0.0.1:1053`、`external-controller: 127.0.0.1:19093`、`tun.enable: false`、`ipv6: false`、`dns.ipv6: false`、`allow-lan: false`、secret 为 32 位十六进制且一致等；缺字段/端口被改/公网监听/secret 不匹配都拒绝。
 6. **UID 与接口动态化**：优先解析 `cmd package list packages -U`（取主 UID，忽略多用户后缀），失败回退 `/data/system/packages.list`；Wi-Fi SSID 与活动接口动态识别，不再硬编码 `wlan0`。
 7. **IPv6/热点边界明确**：IPv4-only 拦截；白名单 App 的外部 IPv6 被 `ip6tables REJECT` 强制回落 IPv4，非白名单 IPv6 不变；不做 IPv6 代理；热点客户端流量不代理，状态 JSON 与文档明确标注。
-8. **启动/回滚/日志加固**：preflight 检查工具、状态、语义配置和 TPROXY 支持；任何启动/模式应用/规则失败都撤销半成品规则、停止进程并恢复 DNS；日志经外部 `redact.awk` 进程脱敏 URL query/token/Bearer/本地 secret；关闭继承锁 fd 防止 ctl 卡死。
+8. **启动/回滚/日志加固**：preflight 检查工具、`redact.awk`、状态、语义配置和 TPROXY 支持；任何启动/模式应用/规则失败都撤销半成品规则、停止进程并恢复 DNS；日志经外部 `redact.awk` 进程脱敏，API secret 用 `index()` 字面量替换而非正则；启动前等待 redactor 存活/归属健康检查，启动后再次确认，避免 FIFO 无 reader 阻塞；停止 redactor 前校验 `/proc/PID/cmdline` 归属，防止 PID 复用误杀；关闭继承锁 fd 防止 ctl 卡死。
 9. **工具链与测试**：`build_module.py` 对任何 mihomo 版本都要求 SHA-256（仅内置 v1.19.35，其他版本必须 `--sha256`）；`render-config.py` 默认 HTTPS-only；`refresh_sub.sh` 校验 provider 标识并加连接/总超时与重试；新增 host 测试与 Python 测试。
 10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；分组只用稳定组名 + `use`；主选择默认指向 `♻️ 自动选择` 实现跨机场自动故障切换；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
 

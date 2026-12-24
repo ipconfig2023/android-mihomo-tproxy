@@ -2,5 +2,10 @@
 # Mock HTTP client. Only the status code and invocation flags matter here.
 printf 'curl %s\n' "$*" >> "${MOCK_CMD_LOG:?}"
 if [ "${MOCK_CURL_FAIL:-0}" = "1" ]; then printf '000'; exit 7; fi
-printf '%s' "${MOCK_CURL_CODE:-204}"
+case " $* " in
+  *" -w "*|*" -w"*) printf '%s' "${MOCK_CURL_CODE:-204}" ;;
+  *)
+    if [ -n "${MOCK_API_BODY:-}" ]; then printf '%s' "$MOCK_API_BODY"; else printf '%s' '{"version":"v1.19.35-meta-mock","mode":"rule"}'; fi
+    ;;
+esac
 exit 0

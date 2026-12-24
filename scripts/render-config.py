@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ except ImportError:
     sys.exit("PyYAML is required: python -m pip install pyyaml")
 
 PLACEHOLDERS = ("your-airport.example", "YOUR_SUBSCRIPTION_TOKEN", "__SUBSCRIPTION_URL")
+RUNTIME_MARKER = "# tproxy-runtime: generated-by-render-config-v1"
 
 
 def validate_url(value: str, label: str, allow_http: bool = False) -> str:
@@ -56,7 +58,7 @@ def main() -> int:
     ap.add_argument(
         "--secret",
         default=os.environ.get("MIHOMO_API_SECRET", ""),
-        help="optional API secret; random 32-hex is generated when omitted",
+        help="optional API secret; exactly 32 hex characters; random 32-hex is generated when omitted",
     )
     ap.add_argument(
         "--allow-http",
@@ -74,8 +76,8 @@ def main() -> int:
     url2 = validate_url(args.subscription_url_2, "--subscription-url-2", args.allow_http) if args.subscription_url_2.strip() else ""
 
     api_secret = args.secret.strip() or secrets.token_hex(16)
-    if len(api_secret) < 16:
-        sys.exit("API secret is too short; use at least 16 characters")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", api_secret):
+        sys.exit("API secret must be exactly 32 hexadecimal characters (0-9, a-f, A-F)")
 
     root = Path(__file__).resolve().parent.parent
     template = root / "config" / "runtime.example.yaml"
@@ -113,7 +115,10 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     runtime = out_dir / "runtime.yaml"
     secret_file = out_dir / "secret"
-    runtime.write_text(rendered, encoding="utf-8", newline="\n")
+    # The on-device validator treats this marker as the provenance boundary:
+    # only runtime files produced by this renderer are accepted. The header is
+    # a YAML comment, so mihomo parses the remaining document unchanged.
+    runtime.write_text(RUNTIME_MARKER + "\n" + rendered, encoding="utf-8", newline="\n")
     secret_file.write_text(api_secret, encoding="utf-8")
     for path in (runtime, secret_file):
         try:

@@ -60,8 +60,8 @@ cmd_status() {
   active_iface=$(get_active_interface)
   ipv4_addr=$(get_interface_ipv4 "$active_iface")
   ipv6_addr=$(get_interface_ipv6 "$active_iface")
-  # Never include the API secret itself in status. Root callers that really
-  # need it use the explicit `get-api-secret` command instead.
+  # Never include the API secret itself in status. Controller callers use the
+  # restricted `ctl.sh api <operation>` gateway; no command returns the secret.
   printf '{"enabled":%s,"runtimeState":"%s","mihomoRunning":%s,"mihomoPid":"%s","daemonRunning":%s,"rulesIntact":%s,"activeProfile":"%s","proxyMode":"%s","appMode":"%s","wifiAutoSleep":%s,"currentWifiSsid":"%s","onBypassWifi":%s,"wifiBypassCount":%d,"restoreOnBoot":%s,"bypassVpnApps":%s,"vpnBypassCount":%d,"whitelistCount":%d,"blacklistCount":%d,"apiSecretConfigured":%s,"apiPort":%d,"mixedPort":%d,"tproxyPort":%d,"dnsPort":%d,"privateDnsMode":"off-for-proxied-apps","privateDnsBackedUp":%s,"ipv6Policy":"block-external-for-proxied-apps","hotspotClients":"unsupported-output-only","activeInterface":"%s","ipv4Address":"%s","ipv6Address":"%s","lastError":"%s"}\n' \
     "$([ "$ENABLED" = "1" ] && echo true || echo false)" \
     "$(json_escape "$rstate")" \
@@ -230,13 +230,17 @@ case "$cmd" in
     cmd_status
     exit $rc
     ;;
-  get-api-secret)
-    # Explicit root-only interface for controller integrations. The value is
-    # never included in status, logs, or normal command output.
-    [ "$(id -u)" = "0" ] || { echo "root required" >&2; exit 1; }
-    [ -s "$SECRET_FILE" ] || { echo "API secret not configured" >&2; exit 1; }
-    cat "$SECRET_FILE"
-    printf '\n'
+  api)
+    # Controller-safe gateway: ctl.sh authenticates to mihomo internally and
+    # returns only the allowlisted API response. The secret never crosses
+    # stdout to the calling app. Supported:
+    #   api version|configs|proxies|providers|rules|connections
+    #   api close-connections
+    #   api refresh <provider>
+    mihomo_api_proxy "$@"
+    rc=$?
+    [ "$rc" = 2 ] && echo "Unsupported or invalid API operation" >&2
+    exit "$rc"
     ;;
   get-wifi-bypass)
     cat "$WIFI_BYPASS_CONF" 2>/dev/null || true
@@ -440,7 +444,7 @@ case "$cmd" in
     [ -f "$f" ] && cat "$f" || exit 1
     ;;
   *)
-    echo "Usage: ctl.sh {status|get-api-secret|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|set-packages|logs|list-cmfa|read-cmfa}" >&2
+    echo "Usage: ctl.sh {status|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|set-packages|logs|list-cmfa|read-cmfa}" >&2
     exit 2
     ;;
 esac
