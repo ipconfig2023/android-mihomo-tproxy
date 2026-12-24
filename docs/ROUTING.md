@@ -74,8 +74,30 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 
 - 白名单 App 的 53 端口请求被重定向到 mihomo `redir-host` DNS（`127.0.0.1:1053`）。`geosite:cn,private` 走国内 DNS 直连；其它域名经代理侧 DoH 解析，避免污染。
 - 非白名单 App 的 DNS 不在重定向范围内，走系统/路由器原生解析。
-- `service.sh` 在开机后执行 `settings put global private_dns_mode off` 并清空 `private_dns_specifier`，强制关闭 Android 私人 DNS（opportunistic DoT），避免它绕过 53 端口劫持。该行为属于 DNS 防泄漏措施，不会把其它 App 标记为代理。
+- `lib.sh` 的 `apply_private_dns()` 在第一次修改前把 `private_dns_mode` 和 `private_dns_specifier` 原值保存到数据目录（`private_dns_mode.orig`、`private_dns_specifier.orig`、`private_dns.backup`，均为 600）。随后只把 mode 改成 `off`，关闭 opportunistic DoT，避免它绕过 53 端口劫持；原 specifier 不改动。
+- `restore_private_dns()` 在代理停止（`ctl stop`、关掉 ENABLED、应急 disable、Wi-Fi 自动休眠）、卸载（`uninstall.sh`）以及任何启动/规则失败回滚时恢复原值：普通值用 `settings put`，原值为 `null`（未设置）时用 `settings delete`。恢复成功后删除备份；恢复失败则保留备份并在后续 reconcile/卸载时重试。
+- 如果读取原值失败，`apply_private_dns()` 拒绝修改并放弃启动。该机制不会把其它 App 标记为代理，只负责 DNS 防泄漏与可逆性。
 - mihomo 自身以 gid `23333` 运行并被 iptables 整组豁免；它访问节点、DoH、订阅链接的流量不会回环到 TPROXY。
+
+## IPv6 策略：对外 IPv6 阻断，不代理
+
+当前实现是 **IPv4-only 代理 + 对需要代理的 App 阻断外部 IPv6**，不是 IPv6 代理：
+
+- mihomo 配置强制 `ipv6: false`、`dns.ipv6: false`；固定端口检查也强制这两项。
+- `ip6tables filter OUTPUT → TPMETA_OUT6` 对回环、link-local、ULA (`fc00::/7`)、组播、mihomo gid `23333`、系统 uid 0-1999、VPN 类 UID 放行；对白名单 App（或 all/blacklist 模式下进入代理的 App）发往外部 IPv6 的流量执行 `REJECT --reject-with icmp6-adm-prohibited`，让 Happy Eyeballs 快速回落到 IPv4 的 TPROXY 路径。
+- 非白名单 App（包括所有国内 App）不在此 IPv6 阻断范围内，它们的 IPv6 直连行为不变。
+- 如果网络本身没有可用 IPv6 路由，则 IPv6 请求自然失败并回落 IPv4；这与上述规则叠加，效果一致。
+- 本方案不提供 IPv6 节点出网，也不会把 IPv6 流量伪装成 IPv4 代理。状态 JSON 的 `ipv6Policy` 固定报告 `block-external-for-proxied-apps`，`action.sh` 也直接显示该策略。
+
+## 热点 / 网络共享限制
+
+当前 TPROXY 规则只挂在 `mangle OUTPUT`（本机进程发出的包）；`PREROUTING` 只接收本机打标后经 `lo` 回环的包。**没有**为 `FORWARD` 或热点接口的转发流量添加 TPROXY/策略路由，因此：
+
+- 本机 App 的代理与白名单机制按文档生效；
+- 手机开启热点后，连接热点的其它设备流量不会被本方案代理，也不受白名单约束，它们按系统热点/NAT 的原始路径出网；
+- 如果以后需要代理热点客户端，必须另行增加 `PREROUTING/FORWARD` 规则、接口识别与回程路由（属于独立功能，当前版本未实现，也不声称支持）。
+
+状态 JSON 的 `hotspotClients` 字段为 `unsupported-output-only`，表示这是已知限制而不是已支持能力。
 
 ## 订阅节点池与自动选择
 
@@ -120,6 +142,29 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 
 若某次刷新失败（例如机场临时返回 503），mihomo 会保留该 provider 上一次缓存的节点列表，其它 provider 不受影响；后续周期会再尝试。
 
+## 配置生成、语义校验与热切换
+
+- `raw.yaml` 是用户/订阅层的源配置，不被运行脚本改写。`runtime.yaml` 是由 `render-config.py` 在 profile 提交阶段生成的独立运行配置。
+- `ctl.sh commit-profile` / `write-profile ... runtime` / `test-config` 都会调用 `validate_runtime_semantics`；`start_mihomo()` 启动前再用同一校验器检查，不通过就不会启动内核或修改 Private DNS。
+- 强制约束至少包括：`mode: rule`、`tproxy-port: 7893`、`mixed-port: 7890`、`port/socks-port/redir-port: 0`、`allow-lan: false`、`bind-address: 127.0.0.1`、`ipv6: false`、`external-controller: 127.0.0.1:19093`、`tun.enable: false`、`dns.enable: true`、`dns.ipv6: false`、`dns.listen: 127.0.0.1:1053`，以及 `secret` 必须与设备 `/data/adb/tproxy_meta/secret` 一致。校验失败返回非零并给出具体字段。
+- `service.sh` 与 `lib.sh` 不再用 `sed -i` 修改任何 `raw.yaml`/`runtime.yaml`。`ctl.sh set PROXY_MODE rule|global|direct` 保存 `state.conf` 后，若 mihomo 存活则通过带 Bearer secret 的 loopback API `PATCH /configs {"mode":"..."}` 即时切换；API 失败则把内存状态回滚为原值并返回错误。下次启动时按 `state.conf` 的 `PROXY_MODE` 对内核应用，运行文件保持原样。
+
+## 状态、密钥与日志
+
+- `ctl.sh status` 的 JSON 不再包含 `secret` 字段；只报告 `apiSecretConfigured` 布尔值、端口、模式、接口、IPv6/热点策略等。状态文本用完整 JSON 字符串转义（反斜杠、引号、CR、LF、TAB 及控制字符），恶意 SSID/错误文本不会破坏 JSON。
+- 需要认证本机控制 API 的 root 集成显式调用 `ctl.sh get-api-secret`（仅 uid 0，stdout 只输出文件内容）。正常状态、日志、`action.sh` 都不会打印它。
+- `module/redact.awk` 在日志落盘前把 URL 查询串整体替换为 `https://[REDACTED_URL]`、清理 `token/access_token/password/...=` 参数、Bearer/Basic 凭证和本地 API secret 字面值。mihomo 的 stdout/stderr 经 FIFO 交给独立的 awk 脱敏进程；daemon.log、last_error、`ctl logs` 也走同一脱敏规则。旧日志在下次启动时先清洗再轮转。
+- 日志器是外部进程启动并显式关闭锁 fd，防止后台 shell 函数继承 `op.lock`/`daemon.lock` 导致 ctl/卸载卡死。
+
+## 启动、回滚与卸载
+
+- `start_mihomo` 启动前做 preflight：必需二进制/工具存在、state 模式合法、runtime 语义校验通过、内核 iptables 有 TPROXY target。
+- 任何启动失败、模式应用失败、规则安装/自检失败都会走同一个 `rollback_runtime()`：`teardown_rules`（含 IPv6 与 ip rule/table）→`stop_mihomo`→`restore_private_dns`→runtime.state=`error`。`install_rules` 自身失败也会先清理半成品规则再返回。
+- `service.sh` 同时捕获 `EXIT/TERM/INT/HUP`，清理函数幂等；崩溃的 mihomo 进程由守护循环在下一次 reconcile 重新拉起，备份的 Private DNS 原值在恢复期间保留。
+- `uninstall.sh` 调用统一的 `stop_daemon()`（校验 `/proc/PID/cmdline` 后 TERM、超时升级 KILL，不依赖未定义变量），再在操作锁保护下执行同一个 `cleanup_runtime_locked()`：撤销 TPROXY 规则、停止 mihomo、恢复 Private DNS。即使 daemon 被 KILL 或锁不可用也会执行幂等清理。
+- UID 获取优先 `cmd package list packages -U`（解析每个包的主 UID，忽略 `,1010172` 多用户后缀），失败才回退 `/data/system/packages.list`；结果短期缓存，避免守护循环频繁调用 PackageManager。
+- Wi-Fi SSID 的 `iw` 回退会遍历 `iw dev`/sysfs 中实际存在的无线接口，不硬编码 `wlan0`；活动接口同样由 `ip route get` 动态识别并在状态 JSON 输出接口名、IPv4、IPv6 地址。
+
 ## 设备端文件
 
 | 路径 | 作用 | 敏感级别 |
@@ -130,3 +175,4 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 | `/data/adb/tproxy_meta/whitelist.conf` | 应用白名单（安装 App 清单） | 隐私，600 |
 | `/data/adb/tproxy_meta/state.conf` | 模式开关 | 低 |
 | `/data/adb/tproxy_meta/run/mihomo.log` | 日志，可能含目标域名 | 中 |
+| `/data/adb/tproxy_meta/private_dns_mode.orig` / `private_dns_specifier.orig` / `private_dns.backup` | Private DNS 原值与保管标记；恢复成功后删除 | 中，600 |

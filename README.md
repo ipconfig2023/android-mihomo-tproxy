@@ -33,17 +33,20 @@ App socket
 
 白名单内 App 的 DNS：nat OUTPUT 重定向 53 → mihomo 127.0.0.1:1053（redir-host）
 非白名单 App 的 DNS：不重定向，系统原生解析
-service.sh：开机关闭 Android 私人 DNS（DoT），避免绕过 DNS 劫持；等待 IPv4 路由后启动
+Private DNS：修改前备份原 mode/specifier；运行期间设 off；停止/卸载/启动失败时恢复原值
+IPv6：IPv4-only 代理；对需要代理的 App 阻断外部 IPv6 并回落 IPv4，不做 IPv6 代理
+热点客户端：不代理（规则仅覆盖本机 OUTPUT，不处理 FORWARD/热点转发）
 mihomo 自身：uid 0 / gid 23333，iptables 按 gid 豁免，节点/订阅/DoH 流量不回环
 ```
 
-`tun.enable` 保持 `false`。详细的分层说明、iptables 规则、故障切换与安全边界见 [docs/ROUTING.md](docs/ROUTING.md)。
+`tun.enable` 保持 `false`。详细的分层说明、iptables 规则、IPv6/热点限制、DNS 保管、配置校验、故障回滚与安全边界见 [docs/ROUTING.md](docs/ROUTING.md)。
 
 ## 目录结构
 
 ```text
 .
 ├─ module/                       # Magisk 模块源文件（脚本 + module.prop + META-INF）
+│  └─ redact.awk                 # 日志脱敏：URL query/token/Bearer/本地 API secret
 ├─ config/
 │  ├─ runtime.example.yaml       # 双 provider + 自动选择 + 占位符配置模板
 │  ├─ state.conf.example         # 默认：whitelist 模式
@@ -54,6 +57,9 @@ mihomo 自身：uid 0 / gid 23333，iptables 按 gid 豁免，节点/订阅/DoH 
 │  └─ refresh_sub.sh             # 手机上手动立即刷新全部/指定 provider
 ├─ docs/
 │  └─ ROUTING.md                 # 分流、DNS、节点池、自动故障切换详解
+├─ tests/
+│  ├─ host/run.sh                # 隔离的 shell 生命周期/安全回归测试（WSL/Linux）
+│  └─ test_tooling.py            # Python 构建/渲染脚本测试
 ├─ .gitignore                    # 忽略真实凭据、节点缓存、实际白名单等
 ├─ LICENSE                       # GPLv3
 └─ README.md
@@ -95,6 +101,7 @@ python scripts/render-config.py \
 
 生成：
 
+- 订阅地址默认只接受 `https://`；明文 `http://` 会被拒绝，只有显式 `--allow-http` 才放行（本地测试用，token 不应明文传输）。
 - `build/runtime.yaml`：真实订阅 URL 写入 `proxy-providers.ovo.url` / `mj.url`，两个 provider 都是 `interval: 86400`、`proxy: DIRECT`、HTTPS 健康检查、自动剔除流量/到期等伪节点；API secret 随机生成。
 - `build/secret`：同一条 API secret，用于写入手机 `/data/adb/tproxy_meta/secret`。
 
@@ -215,20 +222,41 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 - 下列文件/目录绝不进 git：`build/`、`runtime*.yaml`、`secret`、`*_provider.yaml`、`*_url.txt`、实际 `whitelist.conf`/`blacklist.conf`/`state.conf`、从手机拉取的 `config.yaml` / `profiles/` / `database.sqlite*` / `FlutterSharedPreferences.xml`。`.gitignore` 已覆盖这些名称。
 - `.gitignore` 只是防误提交，不是加密。推送前仍应运行密钥扫描（如 `gitleaks detect`）并检查 `git diff --cached`。
 - 若订阅 token 曾出现在截图、日志、公开仓库或聊天记录中，去机场面板重置订阅 token，然后重新渲染部署。
-- `render-config.py` 生成的 API secret 只用于本机 `127.0.0.1:19093` 控制接口；`ctl.sh status` 的完整 JSON 包含该 secret，不要原样发给别人。
+- `render-config.py` 生成的 API secret 只用于本机 `127.0.0.1:19093` 控制接口。`ctl.sh status` 的 JSON **不包含 secret**（只有 `apiSecretConfigured` 布尔值）；root 集成需要时显式调用 `ctl.sh get-api-secret`，不要把该命令输出发给别人。
 - 实际应用白名单能反映安装了哪些 App；本仓库的 `config/whitelist.conf.example` 只是通用示例。
 - 本方案解决“系统 VPN 标记 / tun 网卡 / DNS 特征”这类检测；root 本身是另一类检测面，需要 Shamiko、Zygisk 隐藏、Hide My Applist 等独立配置，本仓库不涉及。
 - 不要同时启动 FlClash 等基于 `VpnService` 的客户端；一旦它建立 VPN，系统会重新出现 VPN 网络与状态栏图标。
 
 ## 相对上游的改动
 
-基座脚本来自 [IGNGserver/tproxy-meta](https://github.com/IGNGserver/tproxy-meta)（GPLv3，模块 `2.0.0`），保留其 TPROXY 规则、守护进程、按 gid 豁免与 `ctl.sh`。本仓库的改动：
+基座脚本来自 [IGNGserver/tproxy-meta](https://github.com/IGNGserver/tproxy-meta)（GPLv3，上游模块 `2.0.0`），保留其 TPROXY 规则、守护进程、按 gid 豁免与 `ctl.sh`。本仓库的改动：
 
-1. `module/service.sh`：开机后关闭 Android 私人 DNS（`private_dns_mode=off`）并清空 `private_dns_specifier`，防止 opportunistic DoT 绕过 53 端口 DNS 劫持。
-2. `module/service.sh`：启动前等待系统安装可用 IPv4 路由，避免开机时 Wi-Fi 尚未关联导致 mihomo 解析节点域名失败。
-3. 运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；分组只用稳定组名 + `use`；主选择默认指向 `♻️ 自动选择` 实现跨机场自动故障切换。
-4. 推荐并默认使用 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过，不进入 mihomo。
-5. 新增模板渲染脚本（单/双订阅）、模块构建脚本、多 provider 手动刷新脚本、白名单示例与分流文档。
+1. **Private DNS 可逆保管**：`apply_private_dns()` 修改前备份原 `private_dns_mode` 与原 `private_dns_specifier`，运行期间设 mode=off；`restore_private_dns()` 在 stop、uninstall、Wi-Fi auto-sleep、启动/规则失败时恢复原值（原值为 null 用 `settings delete`），失败则保留备份重试。
+2. **生命周期统一与清理**：`stop_daemon()` 校验 PID/cmdline 后 TERM 等待并可按需 KILL；`cleanup_runtime_locked()` 统一撤销 iptables/ip6tables/ip rule、停止 mihomo/日志进程、恢复 DNS；`uninstall.sh` 不再依赖未定义 `dpid`；`service.sh` 捕获 `EXIT/TERM/INT/HUP` 且清理幂等；mihomo 崩溃后守护循环自动重启。
+3. **状态接口安全**：`ctl.sh status` 移除 `secret` 字段；新增仅 root 的 `get-api-secret` 显式读取接口；JSON 转义覆盖引号、反斜杠、CR/LF/TAB 与控制字符。
+4. **PROXY_MODE 热切换**：`ctl.sh set PROXY_MODE` 通过 loopback API `PATCH /configs {"mode":...}` 即时生效并持久化到 state，失败回滚；不再 `sed -i` 修改 `runtime.yaml`。启动阶段也不再改写任何用户配置。
+5. **配置生成/语义校验**：raw 配置保持只读；runtime 是由模板渲染的独立派生文件。`commit-profile`、`write-profile runtime`、`test-config`、启动 preflight 都强制校验 `mode: rule`、`tproxy-port: 7893`、`mixed-port: 7890`、`dns.listen: 127.0.0.1:1053`、`external-controller: 127.0.0.1:19093`、`tun.enable: false`、`ipv6: false`、`dns.ipv6: false`、`allow-lan: false`、secret 一致性等；缺字段/端口被改/公网监听/secret 不匹配都拒绝。
+6. **UID 与接口动态化**：优先解析 `cmd package list packages -U`（取主 UID，忽略多用户后缀），失败回退 `/data/system/packages.list`；Wi-Fi SSID 与活动接口动态识别，不再硬编码 `wlan0`。
+7. **IPv6/热点边界明确**：IPv4-only 拦截；白名单 App 的外部 IPv6 被 `ip6tables REJECT` 强制回落 IPv4，非白名单 IPv6 不变；不做 IPv6 代理；热点客户端流量不代理，状态 JSON 与文档明确标注。
+8. **启动/回滚/日志加固**：preflight 检查工具、状态、语义配置和 TPROXY 支持；任何启动/模式应用/规则失败都撤销半成品规则、停止进程并恢复 DNS；日志经外部 `redact.awk` 进程脱敏 URL query/token/Bearer/本地 secret；关闭继承锁 fd 防止 ctl 卡死。
+9. **工具链与测试**：`build_module.py` 对任何 mihomo 版本都要求 SHA-256（仅内置 v1.19.35，其他版本必须 `--sha256`）；`render-config.py` 默认 HTTPS-only；`refresh_sub.sh` 校验 provider 标识并加连接/总超时与重试；新增 host 测试与 Python 测试。
+10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；分组只用稳定组名 + `use`；主选择默认指向 `♻️ 自动选择` 实现跨机场自动故障切换；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
+
+## 测试
+
+Python 工具链测试（需要 PyYAML）：
+
+```bash
+python -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+隔离的 shell 生命周期测试在 Linux/WSL（需要 `dash`、`gawk`、`flock`、`mkfifo`、`python3`）运行，不触碰真实 iptables/网络：
+
+```bash
+bash tests/host/run.sh
+```
+
+覆盖：语义校验（tun/端口/DNS/监听地址/secret 错误）、UID 获取优先级与回退、Private DNS 备份/恢复/null 原值/写入失败回滚、白名单 IPv4/DNS 转发与 IPv6 REJECT 规则、状态 JSON 无 secret 与恶意 SSID 转义、日志脱敏、PROXY_MODE 热切换与失败回滚、runtime.yaml 保持不变、重载、代理进程 SIGKILL 后 watchdog 恢复、stop 恢复设置、TERM trap 清理、uninstall 清理、启动/模式/规则失败回滚、refresh 脚本参数校验/超时/重试。真机专项的 IPv4/IPv6 连通性与 DNS 实际解析可在设备上按 [docs/ROUTING.md](docs/ROUTING.md) 的验证命令复核。
 
 ## 许可
 

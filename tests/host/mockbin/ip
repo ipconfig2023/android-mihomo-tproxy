@@ -1,0 +1,12 @@
+#!/bin/sh
+printf 'ip %s\n' "$*" >> "${MOCK_CMD_LOG:?}"
+case "$*" in
+  *"rule del"*) exit 1 ;;
+  *"rule show"*) echo "9000:	from all fwmark 0x200000/0x200000 lookup 100" ;;
+  *"route show table 100"*) echo "local default dev lo scope host" ;;
+  *"-4 route get 223.5.5.5"*) echo "223.5.5.5 via 192.0.2.1 dev testif0 table 251 src 192.0.2.10 uid 0" ;;
+  *"-6 route get"*) exit 2 ;;
+  *"-4 -o addr show dev testif0"*) echo "9: testif0    inet 192.0.2.10/24 scope global testif0" ;;
+  *"-6 -o addr show dev testif0"*) exit 0 ;;
+esac
+exit 0

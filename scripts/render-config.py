@@ -28,12 +28,14 @@ except ImportError:
 PLACEHOLDERS = ("your-airport.example", "YOUR_SUBSCRIPTION_TOKEN", "__SUBSCRIPTION_URL")
 
 
-def validate_url(value: str, label: str) -> str:
+def validate_url(value: str, label: str, allow_http: bool = False) -> str:
     url = value.strip()
     if not url:
         sys.exit(f"Missing {label}")
     if not url.startswith(("https://", "http://")):
         sys.exit(f"{label} must start with https:// or http://")
+    if url.startswith("http://") and not allow_http:
+        sys.exit(f"{label} must use HTTPS (subscription tokens must not travel in cleartext); --allow-http is an explicit local-testing escape hatch")
     if any(marker in url for marker in PLACEHOLDERS):
         sys.exit(f"{label} still looks like a placeholder")
     return url
@@ -57,14 +59,19 @@ def main() -> int:
         help="optional API secret; random 32-hex is generated when omitted",
     )
     ap.add_argument(
+        "--allow-http",
+        action="store_true",
+        help="explicitly allow cleartext http:// subscription URLs (local testing only; default is HTTPS-only)",
+    )
+    ap.add_argument(
         "--out-dir",
         default=str(Path(__file__).resolve().parent.parent / "build"),
         help="output directory for runtime.yaml and secret (default: ./build)",
     )
     args = ap.parse_args()
 
-    url = validate_url(args.subscription_url, "--subscription-url (or AIRPORT_SUBSCRIPTION_URL)")
-    url2 = validate_url(args.subscription_url_2, "--subscription-url-2") if args.subscription_url_2.strip() else ""
+    url = validate_url(args.subscription_url, "--subscription-url (or AIRPORT_SUBSCRIPTION_URL)", args.allow_http)
+    url2 = validate_url(args.subscription_url_2, "--subscription-url-2", args.allow_http) if args.subscription_url_2.strip() else ""
 
     api_secret = args.secret.strip() or secrets.token_hex(16)
     if len(api_secret) < 16:

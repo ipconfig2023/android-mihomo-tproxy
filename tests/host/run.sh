@@ -1,0 +1,382 @@
+#!/usr/bin/env bash
+# Isolated lifecycle/security tests for the Magisk module shell code.
+# Runs on Linux with dash, gawk, flock, mkfifo and python3. It never touches a
+# real Android network namespace: all system commands are shims in mockbin/.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+ROOT=$(mktemp -d /tmp/tproxy-tests.XXXXXX)
+SVC_PID=""
+cleanup() {
+  if [ "${KEEP_TMP:-0}" = "1" ]; then echo "KEPT $ROOT (processes left for inspection)" >&2; return; fi
+  if [ -n "$SVC_PID" ] && kill -0 "$SVC_PID" 2>/dev/null; then kill -KILL "$SVC_PID" 2>/dev/null || true; fi
+  rm -rf "$ROOT"
+}
+trap cleanup EXIT
+
+MOD="$ROOT/module"
+DATA="$ROOT/data"
+SETTINGS_DIR="$ROOT/settings"
+LOG="$ROOT/commands.log"
+mkdir -p "$MOD/bin" "$DATA/run" "$DATA/profiles/main/workdir" "$DATA/geo" "$SETTINGS_DIR" "$ROOT/mockbin"
+cp "$REPO"/module/*.sh "$REPO"/module/module.prop "$REPO"/module/redact.awk "$MOD/"
+cp "$REPO"/module/bin/mihomo "$MOD/bin/mihomo" 2>/dev/null || true
+cp "$HERE"/fake_mihomo.sh "$MOD/bin/mihomo"
+cp "$HERE"/mockbin/* "$ROOT/mockbin/"
+chmod 755 "$ROOT"/mockbin/* "$MOD/bin/mihomo"
+chmod 755 "$MOD"/*.sh
+
+export PATH="$ROOT/mockbin:$PATH"
+export TPROXY_MODDIR="$MOD"
+export TPROXY_DATADIR="$DATA"
+export TPROXY_BUSYBOX="$ROOT/mockbin/busybox"
+export TPROXY_IP="$ROOT/mockbin/ip"
+export TPROXY_IPTABLES="$ROOT/mockbin/iptables"
+export TPROXY_IP6TABLES="$ROOT/mockbin/ip6tables"
+export TPROXY_SS="$ROOT/mockbin/ss"
+export TPROXY_CURL="$ROOT/mockbin/curl"
+export TPROXY_SETTINGS_BIN="$ROOT/mockbin/settings"
+export TPROXY_FLOCK_BIN="/usr/bin/flock"
+export TPROXY_PACKAGES_LIST="$ROOT/packages.fallback"
+export MOCK_STATE_DIR="$SETTINGS_DIR"
+export MOCK_CMD_LOG="$LOG"
+export MOCK_CMD_LIST="$ROOT/packages.uids"
+export MOCK_VPN_COMPONENTS="$ROOT/vpn.components"
+export MOCK_READLINK_AS_BIN="$MOD/bin/mihomo"
+unset MOCK_CURL_FAIL MOCK_IPT_FAIL_ON MOCK_SETTINGS_FAIL_OFF MOCK_IP6T_FAIL_ON MOCK_WIFI_LINE_FILE || true
+
+SECRET="0123456789abcdef0123456789abcdef"
+printf '%s' "$SECRET" > "$DATA/secret"
+chmod 600 "$DATA/secret"
+
+cat > "$ROOT/runtime.good.yaml" <<'YAML'
+mode: rule
+tproxy-port: 7893
+mixed-port: 7890
+port: 0
+socks-port: 0
+redir-port: 0
+allow-lan: false
+bind-address: 127.0.0.1
+ipv6: false
+log-level: warning
+external-controller: 127.0.0.1:19093
+secret: '0123456789abcdef0123456789abcdef'
+tun:
+  enable: false
+dns:
+  enable: true
+  ipv6: false
+  listen: 127.0.0.1:1053
+YAML
+cp "$ROOT/runtime.good.yaml" "$DATA/profiles/main/runtime.yaml"
+
+cat > "$DATA/whitelist.conf" <<'EOF'
+# host test fixture
+com.android.chrome
+org.telegram.messenger
+com.google.android.gms
+EOF
+cat > "$ROOT/uids.conf" <<'EOF'
+com.android.chrome
+com.tencent.mm
+org.telegram.messenger
+com.google.android.gms
+EOF
+: > "$DATA/blacklist.conf"
+: > "$DATA/wifi_bypass.conf"
+
+cat > "$ROOT/packages.uids" <<'EOF'
+package:com.android.chrome uid:10307
+package:com.tencent.mm uid:10266
+package:org.telegram.messenger uid:10243
+package:com.google.android.gms uid:10172,1010172
+package:com.android.vending uid:10200
+package:com.follow.clash uid:10205
+EOF
+cat > "$ROOT/packages.fallback" <<'EOF'
+com.android.chrome 10307 0 /data/user/0/com.android.chrome
+com.tencent.mm 10266 0 /data/user/0/com.tencent.mm
+com.google.android.gms 10172 0 /data/user/0/com.google.android.gms
+EOF
+printf 'com.follow.clash/.service.VpnService\n' > "$ROOT/vpn.components"
+
+write_state() {
+  cat > "$DATA/state.conf" <<EOF
+ENABLED=$1
+ACTIVE_PROFILE=main
+PROXY_MODE=$2
+APP_MODE=whitelist
+WIFI_AUTO_SLEEP=0
+RESTORE_ON_BOOT=1
+BYPASS_VPN_APPS=1
+EOF
+}
+set_dns_original() {
+  printf 'opportunistic' > "$SETTINGS_DIR/global_private_dns_mode"
+  printf 'dns.example' > "$SETTINGS_DIR/global_private_dns_specifier"
+}
+reset_runtime_files() {
+  rm -f "$DATA/run/runtime.state" "$DATA/run/daemon.pid" "$DATA/run/mihomo.pid" "$DATA/run/mihomo.redactor.pid" "$DATA/run/mihomo.log.fifo" "$DATA/run/rules.hash" "$DATA/run/last_error"
+  rm -f "$DATA/private_dns.backup" "$DATA/private_dns_mode.orig" "$DATA/private_dns_specifier.orig"
+  cp "$ROOT/runtime.good.yaml" "$DATA/profiles/main/runtime.yaml"
+  : > "$LOG"
+}
+pass() { echo "  PASS  $*"; }
+fail() { echo "  FAIL  $*" >&2; exit 1; }
+assert_eq() { [ "$1" = "$2" ] || fail "$3 (got '$1', expected '$2')"; }
+
+echo "[1] semantic validation of generated runtime config"
+cp "$ROOT/runtime.good.yaml" "$ROOT/good.yaml"
+if ! /bin/sh -c '. "$1/lib.sh"; validate_runtime_semantics "$2"; rc=$?; [ "$rc" = 0 ] || echo "$runtime_semantic_error" >&2; exit "$rc"' sh "$MOD" "$ROOT/good.yaml"; then fail "good runtime rejected by validator"; fi
+make_bad() { sed "$1" "$ROOT/good.yaml" > "$ROOT/bad.yaml"; }
+expect_bad() {
+  local desc="$1" expr="$2"
+  make_bad "$expr"
+  if /bin/sh -c '. "$1/lib.sh"; validate_runtime_semantics "$2"' sh "$MOD" "$ROOT/bad.yaml" >/dev/null 2>&1; then fail "bad runtime accepted: $desc"; fi
+  pass "rejects $desc"
+}
+expect_bad "tun.enable=true" 's/^  enable: false$/  enable: true/'
+expect_bad "wrong tproxy-port" 's/^tproxy-port: 7893$/tproxy-port: 7892/'
+expect_bad "wrong dns.listen" 's/^  listen: 127.0.0.1:1053$/  listen: 127.0.0.1:1054/'
+expect_bad "public external-controller" 's/^external-controller: 127.0.0.1:19093$/external-controller: 0.0.0.0:19093/'
+expect_bad "wrong mixed-port" 's/^mixed-port: 7890$/mixed-port: 7891/'
+expect_bad "secret mismatch" 's/^secret: .*/secret: 00000000000000000000000000000000/'
+
+echo "[2] UID resolution: cmd package -U preferred, packages.list fallback"
+uids=$(/bin/sh -c '. "$1/lib.sh"; read_pkg_uids "$2"' sh "$MOD" "$ROOT/uids.conf")
+assert_eq "$uids" "10307 10266 10243 10172" "cmd -U UID ordering/primary UID"
+gms=$(/bin/sh -c '. "$1/lib.sh"; resolve_uid com.google.android.gms' sh "$MOD")
+assert_eq "$gms" "10172" "multi-user UID suffix must not leak into iptables"
+fb=$(PATH=/usr/bin:/bin /bin/sh -c '. "$1/lib.sh"; resolve_uid com.android.chrome' sh "$MOD")
+assert_eq "$fb" "10307" "packages.list fallback"
+vpn=$(/bin/sh -c '. "$1/lib.sh"; get_vpn_uids 1' sh "$MOD")
+assert_eq "$vpn" "10205" "VPN UID parse"
+pass "UID map and VPN detection"
+
+echo "[3] Private DNS custody and restoration"
+set_dns_original
+if ! /bin/sh -c '. "$1/lib.sh"; apply_private_dns' sh "$MOD"; then fail "apply_private_dns failed"; fi
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "off" "mode disabled while proxy active"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_specifier")" "dns.example" "specifier untouched"
+assert_eq "$(cat "$DATA/private_dns_mode.orig")" "opportunistic" "original mode backed up"
+[ -f "$DATA/private_dns.backup" ] || fail "backup marker missing"
+if ! /bin/sh -c '. "$1/lib.sh"; restore_private_dns' sh "$MOD"; then fail "restore_private_dns failed"; fi
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "original mode restored"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_specifier")" "dns.example" "original specifier restored"
+[ ! -e "$DATA/private_dns.backup" ] || fail "backup marker left after restore"
+pass "backup before modify, restore on stop, idempotent custody"
+rm -f "$SETTINGS_DIR"/global_private_dns_*
+if ! /bin/sh -c '. "$1/lib.sh"; apply_private_dns && restore_private_dns' sh "$MOD"; then fail "null settings custody"; fi
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode" 2>/dev/null || echo null)" "null" "unset original stays unset"
+pass "null/unset settings restored with delete"
+set_dns_original
+if MOCK_SETTINGS_FAIL_OFF=1 /bin/sh -c '. "$1/lib.sh"; apply_private_dns' sh "$MOD" 2>/dev/null; then fail "expected apply failure"; fi
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "failed apply rolled back original"
+[ ! -e "$DATA/private_dns.backup" ] || fail "backup left after failed apply rollback"
+pass "settings put failure rolls back original"
+
+echo "[4] daemon lifecycle, rules, status JSON, hot mode change, crash recovery"
+write_state 1 rule
+set_dns_original
+reset_runtime_files
+: > "$LOG"
+/bin/sh "$MOD/service.sh" manual >"$ROOT/daemon.out" 2>&1 &
+SVC_PID=$!
+for i in $(seq 1 100); do
+  [ -s "$DATA/run/mihomo.pid" ] && [ "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" = "active" ] && break
+  sleep 0.1
+done
+assert_eq "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" "active" "daemon did not reach active"
+mpid1=$(cat "$DATA/run/mihomo.pid")
+kill -0 "$mpid1" 2>/dev/null || fail "fake mihomo not running"
+[ "$(cat "$DATA/run/daemon.pid")" = "$SVC_PID" ] || fail "daemon pidfile mismatch"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "off" "service keeps DNS off"
+[ -f "$DATA/private_dns.backup" ] || fail "service did not keep backup"
+grep -Fq -- "iptables -w -t mangle -A TPMETA_OUT -p tcp -m owner --uid-owner 10307 -j MARK --set-xmark 0x200000/0x200000" "$LOG" || fail "whitelist IPv4 mark missing"
+if grep -F -- "uid-owner 10266 -j MARK --set-xmark 0x200000/0x200000" "$LOG" | grep -q .; then fail "non-whitelisted domestic UID was marked"; fi
+grep -Fq -- "uid-owner 10307 -j REDIRECT --to-ports 1053" "$LOG" || fail "whitelist DNS redirect missing"
+if grep -F -- "uid-owner 10266 -j REDIRECT --to-ports 1053" "$LOG" | grep -q .; then fail "domestic UID DNS was redirected"; fi
+grep -Fq -- "TPMETA_OUT6" "$LOG" || fail "IPv6 external block chain missing"
+grep -F -- "uid-owner 10307 -j REJECT --reject-with icmp6-adm-prohibited" "$LOG" | grep -q . || fail "proxied app IPv6 block missing"
+pass "whitelist-only IPv4 MARK/DNS redirect + explicit IPv6 reject"
+
+status=$(/bin/sh "$MOD/ctl.sh" status)
+printf '%s' "$status" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert "secret" not in d, "status leaked secret field"
+assert d["apiSecretConfigured"] is True
+assert d["runtimeState"]=="active" and d["rulesIntact"] is True and d["mihomoRunning"] is True and d["daemonRunning"] is True
+assert d["appMode"]=="whitelist" and d["proxyMode"]=="rule"
+assert d["privateDnsBackedUp"] is True and d["privateDnsMode"]=="off-for-proxied-apps"
+assert d["ipv6Policy"]=="block-external-for-proxied-apps"
+assert d["hotspotClients"]=="unsupported-output-only"
+assert d["activeInterface"]=="testif0" and d["ipv4Address"]=="192.0.2.10" and d["ipv6Address"]==""
+assert d["vpnBypassCount"]==1
+' || fail "status JSON assertions"
+pass "status JSON has no secret and reports policy/interface correctly"
+got=$(/bin/sh "$MOD/ctl.sh" get-api-secret)
+assert_eq "$got" "$SECRET" "explicit root-only secret interface"
+pass "get-api-secret explicit interface"
+
+# Hostile SSID must still yield parseable JSON and preserve characters.
+python3 - "$ROOT/ssid.txt" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write('Wifi is connected to "' + 'Evil"Name\\Tab\tEnd' + '"\n')
+PY
+status2=$(MOCK_WIFI_LINE_FILE="$ROOT/ssid.txt" /bin/sh "$MOD/ctl.sh" status)
+printf '%s' "$status2" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+assert d["currentWifiSsid"] == "Evil\"Name\\Tab\tEnd", repr(d["currentWifiSsid"])
+' || fail "json_escape did not preserve/escape hostile SSID"
+pass "JSON escaping handles quote, backslash and TAB"
+
+# Redacted streaming logs (fake mihomo emitted token/bearer/secret at startup).
+for i in $(seq 1 30); do grep -Fq "REDACTED_URL" "$DATA/run/mihomo.log" 2>/dev/null && break; sleep 0.1; done
+grep -Fq "https://[REDACTED_URL]" "$DATA/run/mihomo.log" || fail "mihomo URL token not redacted"
+for leak in VERY_SENSITIVE_QUERY_TOKEN VERY_SENSITIVE_BEARER_123456 "$SECRET"; do
+  if grep -Fq "$leak" "$DATA/run/mihomo.log"; then fail "core log leaked sensitive value"; fi
+done
+pass "mihomo stdout/stderr redacted before reaching disk"
+
+hash_before=$(sha256sum "$DATA/profiles/main/runtime.yaml" | awk '{print $1}')
+if [ "${DEBUG_LOCKS:-0}" = "1" ]; then
+  echo "--- lock debug ---" >&2
+  ps -ef | grep -E "service.sh|redact|mihomo|awk|sleep" | grep -v grep >&2 || true
+  for d in /proc/[0-9]*; do
+    for f in "$d"/fd/*; do
+      t=$(readlink "$f" 2>/dev/null || true)
+      case "$t" in *"$ROOT"*) echo "holder pid=${d##*/} fd=$f -> $t cmd=$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null || true)" >&2;; esac
+    done
+  done
+fi
+out=$(/bin/sh "$MOD/ctl.sh" set PROXY_MODE global)
+printf '%s' "$out" | python3 -c 'import json,sys; assert json.load(sys.stdin)["proxyMode"]=="global"'
+grep -Fq "PROXY_MODE=global" "$DATA/state.conf" || fail "state not saved"
+grep -Fq -- "-X PATCH" "$LOG" || fail "mode change did not call API PATCH"
+grep -Fq '{"mode":"global"}' "$LOG" || fail "mode change body"
+assert_eq "$(sha256sum "$DATA/profiles/main/runtime.yaml" | awk '{print $1}')" "$hash_before" "runtime.yaml must not be edited by mode change"
+if out=$(MOCK_CURL_FAIL=1 /bin/sh "$MOD/ctl.sh" set PROXY_MODE direct 2>/dev/null); then fail "expected API failure to fail ctl"; fi
+grep -Fq "PROXY_MODE=global" "$DATA/state.conf" || fail "failed API mode change was not rolled back in state"
+/bin/sh "$MOD/ctl.sh" set PROXY_MODE rule >/dev/null
+assert_eq "$(sha256sum "$DATA/profiles/main/runtime.yaml" | awk '{print $1}')" "$hash_before" "runtime.yaml unchanged after hot switches"
+pass "PROXY_MODE hot reload via API, failure rollback, runtime.yaml untouched"
+
+old_mpid=$(cat "$DATA/run/mihomo.pid")
+out=$(/bin/sh "$MOD/ctl.sh" reload)
+printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["runtimeState"]=="active" and d["rulesIntact"] is True'
+new_mpid=$(cat "$DATA/run/mihomo.pid")
+[ "$new_mpid" != "$old_mpid" ] || fail "reload did not restart mihomo"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "off" "reload keeps DNS disabled"
+assert_eq "$(cat "$DATA/private_dns_mode.orig")" "opportunistic" "reload preserves original backup"
+pass "ctl reload restarts kernel and keeps DNS custody"
+
+if [ "${DEBUG_LOCKS:-0}" = "1" ]; then
+  echo "--- lock debug after reload ---" >&2
+  ps -ef | grep -E "service.sh|mihomo|gawk" | grep -v grep >&2 || true
+  for d in /proc/[0-9]*; do
+    for f in "$d"/fd/*; do
+      t=$(readlink "$f" 2>/dev/null || true)
+      case "$t" in *"$ROOT"*op.lock*) echo "oplock holder pid=${d##*/} fd=$f cmd=$(tr '\000' ' ' < "$d/cmdline" 2>/dev/null || true)" >&2;; esac
+    done
+  done
+fi
+kill -KILL "$new_mpid"
+for i in $(seq 1 120); do
+  p=$(cat "$DATA/run/mihomo.pid" 2>/dev/null || true)
+  if [ -n "$p" ] && [ "$p" != "$new_mpid" ] && kill -0 "$p" 2>/dev/null && [ "$(cat "$DATA/run/runtime.state")" = "active" ]; then break; fi
+  sleep 0.1
+done
+p=$(cat "$DATA/run/mihomo.pid" 2>/dev/null || true)
+[ -n "$p" ] && [ "$p" != "$new_mpid" ] && kill -0 "$p" 2>/dev/null || fail "watchdog did not restart crashed mihomo"
+assert_eq "$(cat "$DATA/run/runtime.state")" "active" "state after crash recovery"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "off" "DNS stays off after recovery"
+assert_eq "$(cat "$DATA/private_dns_mode.orig")" "opportunistic" "original backup intact after recovery"
+pass "mihomo SIGKILL recovered by watchdog"
+
+out=$(/bin/sh "$MOD/ctl.sh" stop)
+printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["runtimeState"]=="stopped" and d["mihomoRunning"] is False'
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "stop restores Private DNS mode"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_specifier")" "dns.example" "stop restores specifier"
+[ ! -e "$DATA/private_dns.backup" ] || fail "backup remains after stop"
+[ ! -e "$DATA/run/mihomo.pid" ] || fail "mihomo pidfile remains after stop"
+pass "ctl stop tears down proxy and restores Private DNS"
+
+/bin/sh "$MOD/ctl.sh" start >/dev/null
+assert_eq "$(cat "$DATA/run/runtime.state")" "active" "restart after stop"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "off" "second start reapplies DNS off"
+kill -TERM "$(cat "$DATA/run/daemon.pid")"
+wait "$SVC_PID" || true
+SVC_PID=""
+assert_eq "$(cat "$DATA/run/runtime.state")" "stopped" "TERM trap state"
+[ ! -e "$DATA/run/daemon.pid" ] || fail "daemon pidfile remains after TERM"
+[ ! -e "$DATA/run/mihomo.pid" ] || fail "mihomo pidfile remains after TERM trap"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "TERM trap restores Private DNS"
+pass "TERM trap cleans daemon/mihomo/rules/DNS"
+
+echo "[5] uninstall hook stops daemon and restores everything"
+write_state 1 rule
+set_dns_original
+reset_runtime_files
+/bin/sh "$MOD/service.sh" manual >"$ROOT/daemon2.out" 2>&1 &
+SVC_PID=$!
+for i in $(seq 1 100); do [ "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" = "active" ] && break; sleep 0.1; done
+assert_eq "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" "active" "second daemon active"
+/bin/sh "$MOD/uninstall.sh"
+wait "$SVC_PID" || true
+SVC_PID=""
+assert_eq "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" "stopped" "uninstall state"
+[ ! -e "$DATA/run/daemon.pid" ] || fail "uninstall left daemon pidfile"
+[ ! -e "$DATA/run/mihomo.pid" ] || fail "uninstall left mihomo pidfile"
+if /bin/sh -c '. "$1/lib.sh"; is_mihomo_running' sh "$MOD"; then fail "mihomo still running after uninstall"; fi
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "uninstall restores Private DNS"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_specifier")" "dns.example" "uninstall restores specifier"
+[ ! -e "$DATA/private_dns.backup" ] || fail "uninstall left DNS backup marker"
+pass "uninstall.sh cleanup is complete and idempotent"
+
+echo "[6] startup/config/rule failures restore DNS and stop processes"
+startup_fail() {
+  local desc="$1"
+  write_state 1 "$2"
+  set_dns_original
+  reset_runtime_files
+  if env "$3" /bin/sh -c '. "$1/lib.sh"; reconcile 1' sh "$MOD" >/dev/null 2>&1; then fail "$desc unexpectedly succeeded"; fi
+  assert_eq "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" "error" "$desc runtime state"
+  assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "$desc restored DNS mode"
+  assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_specifier")" "dns.example" "$desc preserved specifier"
+  [ ! -e "$DATA/private_dns.backup" ] || fail "$desc left DNS backup"
+  [ ! -e "$DATA/run/mihomo.pid" ] || fail "$desc left mihomo pidfile"
+  pass "$desc rolled back safely"
+}
+startup_fail "mode API failure after start" global "MOCK_CURL_FAIL=1"
+startup_fail "iptables rule install failure" rule "MOCK_IPT_FAIL_ON=TPMETA_DNS"
+write_state 1 rule
+set_dns_original
+reset_runtime_files
+sed 's/^tproxy-port: 7893$/tproxy-port: 7892/' "$ROOT/runtime.good.yaml" > "$DATA/profiles/main/runtime.yaml"
+if /bin/sh -c '. "$1/lib.sh"; reconcile 1' sh "$MOD" >/dev/null 2>&1; then fail "invalid runtime started"; fi
+assert_eq "$(cat "$DATA/run/runtime.state")" "error" "config error state"
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "config error did not touch DNS"
+[ ! -e "$DATA/private_dns.backup" ] || fail "config error created DNS backup"
+pass "invalid runtime rejected by preflight"
+
+echo "[7] refresh helper validation/timeouts/retry"
+set_dns_original
+: > "$LOG"
+out=$(TPROXY_CURL="$ROOT/mockbin/curl" /bin/sh "$REPO/scripts/refresh_sub.sh" ovo mj)
+printf '%s\n' "$out" | grep -Fq "OK: ovo refreshed" || fail "refresh ovo output"
+printf '%s\n' "$out" | grep -Fq "OK: mj refreshed" || fail "refresh mj output"
+grep -Fq -- "--connect-timeout 5 --max-time 40 --retry 2 --retry-delay 2 --retry-connrefused" "$LOG" || fail "curl timeout/retry flags missing"
+grep -Fq -- "/providers/proxies/ovo" "$LOG" || fail "provider path missing"
+calls=$(wc -l < "$LOG")
+if out=$(TPROXY_CURL="$ROOT/mockbin/curl" /bin/sh "$REPO/scripts/refresh_sub.sh" '../ovo' 2>&1); then fail "invalid provider accepted"; fi
+printf '%s' "$out" | grep -Fq "INVALID provider name" || fail "invalid provider diagnostic"
+assert_eq "$(wc -l < "$LOG")" "$calls" "invalid provider must not invoke curl"
+if out=$(MOCK_CURL_CODE=503 TPROXY_CURL="$ROOT/mockbin/curl" /bin/sh "$REPO/scripts/refresh_sub.sh" mj 2>&1); then fail "503 reported success"; fi
+printf '%s' "$out" | grep -Fq "FAILED: mj (HTTP 503)" || fail "503 diagnostic"
+pass "provider validation, connect/max timeouts, retries and failure reporting"
+
+echo "ALL HOST TESTS PASSED"

@@ -1,7 +1,9 @@
 #!/system/bin/sh
 # Shared library for TProxy Meta Root module (KernelSU / Magisk / APatch)
-MODDIR="/data/adb/modules/tproxy_meta"
-DATADIR="/data/adb/tproxy_meta"
+# Root-only test harnesses may redirect these paths/commands via environment
+# variables. Production installs leave them unset and use Android defaults.
+MODDIR="${TPROXY_MODDIR:-/data/adb/modules/tproxy_meta}"
+DATADIR="${TPROXY_DATADIR:-/data/adb/tproxy_meta}"
 APP_PKG="io.github.igngserver.tproxymeta"
 umask 077
 RUNDIR="$DATADIR/run"
@@ -23,11 +25,15 @@ detect_busybox() {
   command -v busybox 2>/dev/null || true
 }
 
-BUSYBOX=$(detect_busybox)
-IP="/system/bin/ip"
-IPT="/system/bin/iptables"
-IP6T="/system/bin/ip6tables"
-SS="/system/bin/ss"
+BUSYBOX="${TPROXY_BUSYBOX:-$(detect_busybox)}"
+IP="${TPROXY_IP:-/system/bin/ip}"
+IPT="${TPROXY_IPTABLES:-/system/bin/iptables}"
+IP6T="${TPROXY_IP6TABLES:-/system/bin/ip6tables}"
+SS="${TPROXY_SS:-/system/bin/ss}"
+CURL_BIN="${TPROXY_CURL:-/system/bin/curl}"
+SETTINGS_BIN="${TPROXY_SETTINGS_BIN:-/system/bin/settings}"
+FLOCK_BIN="${TPROXY_FLOCK_BIN:-/system/bin/flock}"
+PACKAGES_LIST="${TPROXY_PACKAGES_LIST:-/data/system/packages.list}"
 
 STATE_CONF="$DATADIR/state.conf"
 SECRET_FILE="$DATADIR/secret"
@@ -47,6 +53,19 @@ LOCKFILE="$RUNDIR/op.lock"
 ACTIVE_HASHFILE="$RUNDIR/rules.hash"
 VPN_CACHE_FILE="$RUNDIR/vpn_uids.cache"
 VPN_CACHE_MTIME="$RUNDIR/vpn_uids.mtime"
+UID_MAP_CACHE="$RUNDIR/uid_map.cache"
+MIHOMO_FIFO="$RUNDIR/mihomo.log.fifo"
+REDACTOR_PIDFILE="$RUNDIR/mihomo.redactor.pid"
+DNS_BACKUP_MODE="$DATADIR/private_dns_mode.orig"
+DNS_BACKUP_SPECIFIER="$DATADIR/private_dns_specifier.orig"
+DNS_BACKUP_MARKER="$DATADIR/private_dns.backup"
+
+# Shell state (POSIX functions share these globals; do not declare them local).
+LOCK_HELD=0
+CLEANUP_DONE=0
+UID_MAP_READY=0
+UID_MAP_BUILT_AT=0
+runtime_semantic_error=""
 
 TPROXY_PORT=7893
 MIXED_PORT=7890
@@ -61,38 +80,187 @@ RULE_PREF=9000
 
 mkdir -p "$RUNDIR" "$DATADIR" "$PROFILES_DIR" "$GEO_DIR"
 
+# Streaming redaction for daemon/core logs. It removes URL query strings
+# (which may contain subscription tokens), common credential parameters,
+# bearer headers and the literal local API secret before text reaches disk.
+redact_stream() {
+  # Synchronous filter used by log_msg/sanitize_log_file. The long-lived
+  # redactor for mihomo stdout is launched as an external awk process in
+  # start_mihomo(), never as a background invocation of this shell function.
+  if [ -n "$BUSYBOX" ] && [ -x "$BUSYBOX" ] && [ -r "$MODDIR/redact.awk" ]; then
+    "$BUSYBOX" awk -v secfile="$SECRET_FILE" -f "$MODDIR/redact.awk"
+  else
+    sed -E 's#(https?://[^/ "@]+)@#\1***@#g; s#(https?://[^?" ]+)\?[^" ]+#\1?***#g; s#(token|access_token|password|passwd|pwd|secret|key)=[^&" ]+#***#g'
+  fi
+}
+
+redact_text() {
+  printf '%s\n' "$1" | redact_stream
+}
+
+set_last_error() {
+  redact_text "$1" > "$LAST_ERRFILE"
+  chmod 600 "$LAST_ERRFILE" 2>/dev/null || true
+}
+
+sanitize_log_file() {
+  lf="$1"
+  [ -s "$lf" ] || return 0
+  ltmp="${lf}.redact.$$"
+  if redact_stream < "$lf" > "$ltmp" 2>/dev/null; then
+    chmod 600 "$ltmp" 2>/dev/null || true
+    mv "$ltmp" "$lf"
+  else
+    rm -f "$ltmp"
+  fi
+}
+
 log_msg() {
   ts=$(date "+%m-%d %H:%M:%S")
-  echo "[$ts] $1" >> "$LOGFILE"
+  printf '[%s] %s\n' "$ts" "$1" | redact_stream >> "$LOGFILE"
   lines=$(wc -l < "$LOGFILE" 2>/dev/null || echo 0)
   if [ "$lines" -gt 400 ]; then
-    tail -n 200 "$LOGFILE" > "${LOGFILE}.tmp" && mv "${LOGFILE}.tmp" "$LOGFILE"
+    tail -n 200 "$LOGFILE" | redact_stream > "${LOGFILE}.tmp" && mv "${LOGFILE}.tmp" "$LOGFILE"
   fi
 }
 
 lock_acquire() {
+  [ "$LOCK_HELD" = 1 ] && return 0
   exec 9>>"$LOCKFILE" || return 1
   tries=0
-  until /system/bin/flock -n 0 <&9; do
+  until "$FLOCK_BIN" -n 0 <&9; do
     tries=$((tries+1))
-    if [ "$tries" -ge 120 ]; then
+    if [ "$tries" -ge "${LOCK_TRIES:-120}" ]; then
       echo "Backend busy" >&2
-      exec 9>&-
+      exec 9>&- 2>/dev/null || true
       return 1
     fi
     sleep 0.1
   done
+  LOCK_HELD=1
+  return 0
 }
 
 lock_release() {
-  exec 9>&-
+  if [ "$LOCK_HELD" = 1 ]; then
+    exec 9>&- 2>/dev/null || true
+    LOCK_HELD=0
+  fi
+}
+
+daemon_pid_valid() {
+  _dpid="$1"
+  case "$_dpid" in ''|*[!0-9]*) return 1;; esac
+  [ -r "/proc/$_dpid/cmdline" ] || return 1
+  tr '\000' '\n' < "/proc/$_dpid/cmdline" 2>/dev/null | grep -Fxq "$MODDIR/service.sh"
 }
 
 daemon_running() {
-  read -r dpid < "$DAEMON_PIDFILE" || return 1
-  case "$dpid" in ''|*[!0-9]*) return 1;; esac
-  tr '\000' '\n' < "/proc/$dpid/cmdline" | grep -Fxq "$MODDIR/service.sh"
-} 2>/dev/null
+  dpid=""
+  read -r dpid < "$DAEMON_PIDFILE" 2>/dev/null || return 1
+  daemon_pid_valid "$dpid"
+}
+
+# Ask the verified daemon PID to clean up through its signal trap. Wait for
+# graceful exit; escalate to KILL only if the trap is wedged. The caller still
+# runs the idempotent cleanup helpers afterwards, so a lost pidfile or a KILL
+# cannot leave TPROXY rules or mihomo behind.
+stop_daemon() {
+  _grace="${1:-10}"
+  dpid=""
+  if daemon_running; then
+    kill -TERM "$dpid" 2>/dev/null || true
+    _waited=0
+    _max=$((_grace * 5))
+    while [ "$_waited" -lt "$_max" ]; do
+      daemon_pid_valid "$dpid" || break
+      sleep 0.2
+      _waited=$((_waited + 1))
+    done
+    if daemon_pid_valid "$dpid"; then
+      log_msg "WARN: daemon pid $dpid ignored TERM; sending KILL"
+      kill -KILL "$dpid" 2>/dev/null || true
+      sleep 0.2
+    fi
+  fi
+  rm -f "$DAEMON_PIDFILE"
+}
+
+# --- Android Private DNS custody -------------------------------------------
+# The daemon only changes private_dns_mode (to "off"). Before the first write
+# it records the original mode and specifier. On proxy stop, uninstall, or a
+# failed start it restores those exact values. "null" means the setting was
+# unset and is restored with `settings delete`.
+private_dns_snapshot_valid() {
+  [ -f "$DNS_BACKUP_MARKER" ] && [ -f "$DNS_BACKUP_MODE" ] && [ -f "$DNS_BACKUP_SPECIFIER" ]
+}
+
+restore_private_dns() {
+  if ! private_dns_snapshot_valid; then
+    # A partial backup is never treated as proof that settings were changed.
+    if [ -f "$DNS_BACKUP_MARKER" ]; then
+      log_msg "WARN: incomplete Private DNS backup; leaving current settings untouched"
+    fi
+    return 0
+  fi
+  [ -x "$SETTINGS_BIN" ] || { log_msg "WARN: settings binary unavailable; Private DNS restore deferred"; return 1; }
+  _mode=$(cat "$DNS_BACKUP_MODE" 2>/dev/null)
+  _spec=$(cat "$DNS_BACKUP_SPECIFIER" 2>/dev/null)
+  _ok=1
+  if [ "$_mode" = "null" ] || [ -z "$_mode" ]; then
+    "$SETTINGS_BIN" delete global private_dns_mode >/dev/null 2>&1 || _ok=0
+  else
+    "$SETTINGS_BIN" put global private_dns_mode "$_mode" >/dev/null 2>&1 || _ok=0
+  fi
+  if [ "$_spec" = "null" ] || [ -z "$_spec" ]; then
+    "$SETTINGS_BIN" delete global private_dns_specifier >/dev/null 2>&1 || _ok=0
+  else
+    "$SETTINGS_BIN" put global private_dns_specifier "$_spec" >/dev/null 2>&1 || _ok=0
+  fi
+  if [ "$_ok" = 1 ]; then
+    rm -f "$DNS_BACKUP_MARKER" "$DNS_BACKUP_MODE" "$DNS_BACKUP_SPECIFIER"
+    log_msg "private DNS restored to original value"
+    return 0
+  fi
+  log_msg "WARN: failed to restore Private DNS; backup retained for retry"
+  return 1
+}
+
+apply_private_dns() {
+  [ -x "$SETTINGS_BIN" ] || return 1
+  if private_dns_snapshot_valid; then
+    _cur=$("$SETTINGS_BIN" get global private_dns_mode 2>/dev/null) || return 1
+    if [ "$_cur" != "off" ]; then
+      "$SETTINGS_BIN" put global private_dns_mode off >/dev/null 2>&1 || return 1
+    fi
+    return 0
+  fi
+  _mode=$("$SETTINGS_BIN" get global private_dns_mode 2>/dev/null) || {
+    log_msg "WARN: unable to read Private DNS mode; refusing to modify it"
+    return 1
+  }
+  _spec=$("$SETTINGS_BIN" get global private_dns_specifier 2>/dev/null) || {
+    log_msg "WARN: unable to read Private DNS specifier; refusing to modify it"
+    return 1
+  }
+  _tmp_mode="${DNS_BACKUP_MODE}.tmp.$$"
+  _tmp_spec="${DNS_BACKUP_SPECIFIER}.tmp.$$"
+  printf '%s\n' "$_mode" > "$_tmp_mode" || return 1
+  printf '%s\n' "$_spec" > "$_tmp_spec" || { rm -f "$_tmp_mode"; return 1; }
+  chmod 600 "$_tmp_mode" "$_tmp_spec" 2>/dev/null || true
+  mv "$_tmp_mode" "$DNS_BACKUP_MODE" || return 1
+  mv "$_tmp_spec" "$DNS_BACKUP_SPECIFIER" || return 1
+  : > "$DNS_BACKUP_MARKER"
+  chmod 600 "$DNS_BACKUP_MARKER" 2>/dev/null || true
+  if [ "$_mode" != "off" ]; then
+    if ! "$SETTINGS_BIN" put global private_dns_mode off >/dev/null 2>&1; then
+      log_msg "WARN: failed to disable Private DNS; restoring original value"
+      restore_private_dns || true
+      return 1
+    fi
+  fi
+  return 0
+}
 
 valid_id() {
   case "$1" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac
@@ -168,15 +336,69 @@ EOF
   mv "$tmp" "$STATE_CONF"
 }
 
+# Package -> UID map. Android's `cmd package list packages -U` is preferred
+# (it reflects the live PackageManager state); /data/system/packages.list is a
+# fallback for older or stripped environments. Results are cached briefly so
+# the 6-second watchdog loop does not shell out to PackageManager every tick.
+build_uid_map() {
+  _tmp="${UID_MAP_CACHE}.tmp.$$"
+  _ok=0
+  if command -v cmd >/dev/null 2>&1; then
+    cmd package list packages -U 2>/dev/null | awk '
+      /^package:/ {
+        sub(/\r$/, "")
+        pkg = $1
+        sub(/^package:/, "", pkg)
+        if (pkg == "") next
+        for (i = 2; i <= NF; i++) {
+          if ($i ~ /^uid:/) {
+            u = $i
+            sub(/^uid:/, "", u)
+            sub(/,.*/, "", u)
+            if (u ~ /^[0-9]+$/) { print pkg, u; break }
+          }
+        }
+      }' > "$_tmp" 2>/dev/null
+    [ -s "$_tmp" ] && _ok=1
+  fi
+  if [ "$_ok" != 1 ] && [ -r "$PACKAGES_LIST" ]; then
+    awk 'NF >= 2 && $2 ~ /^[0-9]+$/ {print $1, $2}' "$PACKAGES_LIST" > "$_tmp" 2>/dev/null
+    [ -s "$_tmp" ] && _ok=1
+  fi
+  if [ "$_ok" = 1 ]; then
+    chmod 600 "$_tmp" 2>/dev/null || true
+    mv "$_tmp" "$UID_MAP_CACHE" || { rm -f "$_tmp"; return 1; }
+    return 0
+  fi
+  rm -f "$_tmp"
+  return 1
+}
+
+ensure_uid_map() {
+  _now=$(date +%s 2>/dev/null || echo 0)
+  if [ "$UID_MAP_READY" = 1 ] && [ -s "$UID_MAP_CACHE" ]; then
+    case "$UID_MAP_BUILT_AT" in ''|*[!0-9]*) UID_MAP_BUILT_AT=0;; esac
+    if [ "$_now" -ge "$UID_MAP_BUILT_AT" ] && [ $((_now - UID_MAP_BUILT_AT)) -lt "${UID_CACHE_TTL:-60}" ]; then
+      return 0
+    fi
+  fi
+  build_uid_map || return 1
+  UID_MAP_READY=1
+  UID_MAP_BUILT_AT="$_now"
+  return 0
+}
+
 resolve_uid() {
   pkg="$1"
-  awk -v p="$pkg" '$1 == p {print $2; exit}' /data/system/packages.list 2>/dev/null
+  ensure_uid_map || return 0
+  awk -v p="$pkg" '$1 == p {print $2; exit}' "$UID_MAP_CACHE" 2>/dev/null
 }
 
 read_pkg_uids() {
   conf="$1"
   uids=""
   [ -r "$conf" ] || { printf ''; return 0; }
+  ensure_uid_map || true
   while IFS= read -r line; do
     pkg=$(printf '%s' "$line" | sed 's/#.*//; s/[[:space:]]//g')
     [ -n "$pkg" ] || continue
@@ -193,17 +415,22 @@ read_pkg_uids() {
 
 get_vpn_uids() {
   force_scan="${1:-0}"
-  cur_mtime=$(stat -c %Y /data/system/packages.list 2>/dev/null || echo "0")
-  if [ "$force_scan" != "1" ] && [ -f "$VPN_CACHE_FILE" ] && [ "$(cat "$VPN_CACHE_MTIME" 2>/dev/null)" = "$cur_mtime" ]; then
+  if [ "$force_scan" = "1" ]; then
+    UID_MAP_READY=0
+  fi
+  ensure_uid_map || true
+  if [ "$force_scan" != "1" ] && [ -f "$VPN_CACHE_FILE" ] && [ "$(cat "$VPN_CACHE_MTIME" 2>/dev/null)" = "$UID_MAP_BUILT_AT" ]; then
     cat "$VPN_CACHE_FILE"
     return 0
   fi
 
   uids=""
-  # Known VPN / proxy packages (our own controller app is handled separately via OWN_UID)
   known_pkgs="com.tailscale.ipn com.wireguard.android net.openvpn.openvpn de.blinkt.openvpn com.github.metacubex.clash.meta com.follow.clash io.nekohasekai.sfa com.v2ray.ang com.v2ray.v2rayng com.surfboard.android"
-  detected=$(cmd package query-services --brief --components -a android.net.VpnService 2>/dev/null |
-    awk -F/ 'NF==2 && $1 ~ /^[a-zA-Z0-9_.]+$/ {print $1}' | sort -u)
+  detected=""
+  if command -v cmd >/dev/null 2>&1; then
+    detected=$(cmd package query-services --brief --components -a android.net.VpnService 2>/dev/null |
+      awk -F/ 'NF==2 && $1 ~ /^[a-zA-Z0-9_.]+$/ {print $1}' | sort -u)
+  fi
   for pkg in $known_pkgs $detected; do
     u=$(resolve_uid "$pkg")
     if [ -n "$u" ]; then
@@ -215,7 +442,7 @@ get_vpn_uids() {
   done
   res="${uids# }"
   printf '%s' "$res" > "$VPN_CACHE_FILE"
-  printf '%s' "$cur_mtime" > "$VPN_CACHE_MTIME"
+  printf '%s' "$UID_MAP_BUILT_AT" > "$VPN_CACHE_MTIME"
   printf '%s' "$res"
 }
 
@@ -229,16 +456,55 @@ get_current_wifi_ssid() {
   if [ -z "$ssid" ] || [ "$ssid" = "<unknown ssid>" ]; then
     ssid=$(dumpsys wifi 2>/dev/null | sed -n 's/.*mWifiInfo SSID: "\([^"]*\)".*Supplicant state: COMPLETED.*/\1/p' | head -n 1)
   fi
-  # 3. Fallback: iw dev wlan0 link
+  # 3. Fallback: ask iw about every wireless interface it knows, then sysfs.
+  # No interface name is hardcoded: Wi-Fi may be wlan0, wlan1, wifi0, etc.
   if [ -z "$ssid" ] || [ "$ssid" = "<unknown ssid>" ]; then
-    if [ -x /system/bin/iw ]; then
-      ssid=$(/system/bin/iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+    if command -v iw >/dev/null 2>&1; then
+      _iw_ifaces=$(iw dev 2>/dev/null | awk '$1 == "Interface" {print $2}')
+      for _iwdev in $_iw_ifaces; do
+        ssid=$(iw dev "$_iwdev" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+        [ -n "$ssid" ] && [ "$ssid" != "<unknown ssid>" ] && break
+        ssid=""
+      done
+    fi
+    if { [ -z "$ssid" ] || [ "$ssid" = "<unknown ssid>" ]; } && [ -d /sys/class/ieee80211 ]; then
+      for _sysdev in /sys/class/ieee80211/phy*/device/net/*; do
+        [ -d "$_sysdev" ] || continue
+        _iwdev=${_sysdev##*/}
+        command -v iw >/dev/null 2>&1 || break
+        ssid=$(iw dev "$_iwdev" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+        [ -n "$ssid" ] && [ "$ssid" != "<unknown ssid>" ] && break
+        ssid=""
+      done
     fi
   fi
   case "$ssid" in
     ""|"<unknown ssid>"|"<none>") printf '' ;;
     *) printf '%s' "$ssid" ;;
   esac
+}
+
+get_active_interface() {
+  _iface=$("$IP" -4 route get 223.5.5.5 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i == "dev") {print $(i+1); exit}}')
+  if [ -z "$_iface" ]; then
+    _iface=$("$IP" -6 route get 2400:3200::1 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i == "dev") {print $(i+1); exit}}')
+  fi
+  if [ -z "$_iface" ] && [ -r /proc/net/route ]; then
+    _iface=$(awk 'NR > 1 && $2 == "00000000" && $8 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null)
+  fi
+  printf '%s' "$_iface"
+}
+
+get_interface_ipv4() {
+  _iface="$1"
+  [ -n "$_iface" ] || { printf ''; return 0; }
+  "$IP" -4 -o addr show dev "$_iface" scope global 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "inet") {split($(i+1), a, "/"); print a[1]; exit}}'
+}
+
+get_interface_ipv6() {
+  _iface="$1"
+  [ -n "$_iface" ] || { printf ''; return 0; }
+  "$IP" -6 -o addr show dev "$_iface" scope global 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i == "inet6") {split($(i+1), a, "/"); print a[1]; exit}}'
 }
 
 is_ssid_in_bypass_list() {
@@ -285,22 +551,157 @@ ensure_profile_workdir() {
 }
 
 is_mihomo_running() {
-  read -r mpid < "$MIHOMO_PIDFILE" || return 1
+  read -r mpid < "$MIHOMO_PIDFILE" 2>/dev/null || return 1
   case "$mpid" in ''|*[!0-9]*) return 1;; esac
-  [ "$(readlink "/proc/$mpid/exe")" = "$BIN" ]
+  [ "$(readlink "/proc/$mpid/exe" 2>/dev/null)" = "$BIN" ]
 } 2>/dev/null
 
 stop_mihomo() {
   if is_mihomo_running; then
-    kill "$mpid" 2>/dev/null
+    kill "$mpid" 2>/dev/null || true
     i=0
-    while [ "$i" -lt 15 ] && is_mihomo_running; do
+    while [ "$i" -lt 20 ] && is_mihomo_running; do
       sleep 0.1
       i=$((i + 1))
     done
-    if is_mihomo_running; then kill -9 "$mpid" 2>/dev/null; fi
+    if is_mihomo_running; then kill -KILL "$mpid" 2>/dev/null || true; fi
   fi
-  rm -f "$MIHOMO_PIDFILE"
+  # Closing the FIFO writer makes the redactor exit at EOF. Reap it explicitly
+  # as well so a wedged logger cannot survive a daemon restart.
+  if [ -f "$REDACTOR_PIDFILE" ]; then
+    _rpid=$(cat "$REDACTOR_PIDFILE" 2>/dev/null)
+    case "$_rpid" in
+      ''|*[!0-9]*) ;;
+      *)
+        i=0
+        while [ "$i" -lt 10 ] && kill -0 "$_rpid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+        if kill -0 "$_rpid" 2>/dev/null; then kill -TERM "$_rpid" 2>/dev/null || true; fi
+        ;;
+    esac
+  fi
+  rm -f "$MIHOMO_PIDFILE" "$REDACTOR_PIDFILE" "$MIHOMO_FIFO"
+}
+
+# Minimal, semantic validation for the generated runtime YAML. The runtime is
+# produced by render-config.py at profile commit time and is never edited by
+# sed at startup. Rejecting fixed ports/interfaces here protects the module's
+# iptables assumptions and prevents a bad profile from exposing an open proxy.
+yaml_top_scalar() {
+  awk -v key="$2" '
+    BEGIN { sq = sprintf("%c", 39) }
+    index($0, key ":") == 1 {
+      line = $0
+      sub("^" key ":[[:space:]]*", "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (length(line) >= 2) {
+        a = substr(line, 1, 1); b = substr(line, length(line), 1)
+        if ((a == "\"" && b == "\"") || (a == sq && b == sq)) line = substr(line, 2, length(line) - 2)
+      }
+      print line
+      exit
+    }' "$1" 2>/dev/null
+}
+
+yaml_nested_scalar() {
+  awk -v parent="$1" -v child="$2" -v file="$3" '
+    BEGIN { sq = sprintf("%c", 39); inside = 0 }
+    $0 ~ "^" parent ":[[:space:]]*$" { inside = 1; next }
+    inside && /^[^[:space:]#]/ { exit }
+    inside && $0 ~ "^[[:space:]]+" child ":[[:space:]]*" {
+      line = $0
+      sub("^[[:space:]]+" child ":[[:space:]]*", "", line)
+      sub(/[[:space:]]+$/, "", line)
+      if (length(line) >= 2) {
+        a = substr(line, 1, 1); b = substr(line, length(line), 1)
+        if ((a == "\"" && b == "\"") || (a == sq && b == sq)) line = substr(line, 2, length(line) - 2)
+      }
+      print line
+      exit
+    }' "$3" 2>/dev/null
+}
+
+validate_runtime_semantics() {
+  _cfg="$1"
+  runtime_semantic_error=""
+  [ -r "$_cfg" ] || { runtime_semantic_error="runtime config is missing"; return 1; }
+  _check_top() {
+    _actual=$(yaml_top_scalar "$_cfg" "$1")
+    [ "$_actual" = "$2" ] || { runtime_semantic_error="runtime config: $1 must be $2 (got '$_actual')"; return 1; }
+  }
+  _check_nested() {
+    _actual=$(yaml_nested_scalar "$1" "$2" "$_cfg")
+    [ "$_actual" = "$3" ] || { runtime_semantic_error="runtime config: $1.$2 must be $3 (got '$_actual')"; return 1; }
+  }
+  _check_top mode rule || return 1
+  _check_top tproxy-port "$TPROXY_PORT" || return 1
+  _check_top mixed-port "$MIXED_PORT" || return 1
+  _check_top port 0 || return 1
+  _check_top socks-port 0 || return 1
+  _check_top redir-port 0 || return 1
+  _check_top allow-lan false || return 1
+  _check_top bind-address 127.0.0.1 || return 1
+  _check_top ipv6 false || return 1
+  _check_top external-controller "127.0.0.1:${API_PORT}" || return 1
+  _check_nested tun enable false || return 1
+  _check_nested dns enable true || return 1
+  _check_nested dns ipv6 false || return 1
+  _check_nested dns listen "127.0.0.1:${DNS_PORT}" || return 1
+  _sec_actual=$(yaml_top_scalar "$_cfg" secret)
+  [ -n "$_sec_actual" ] || { runtime_semantic_error="runtime config: API secret is empty"; return 1; }
+  [ -s "$SECRET_FILE" ] || { runtime_semantic_error="device API secret file is missing"; return 1; }
+  [ "$_sec_actual" = "$(cat "$SECRET_FILE" 2>/dev/null)" ] || { runtime_semantic_error="runtime config: API secret does not match device secret"; return 1; }
+  return 0
+}
+
+mihomo_api_request() {
+  _method="$1"
+  _path="$2"
+  _body="${3:-}"
+  [ -s "$SECRET_FILE" ] || return 1
+  [ -x "$CURL_BIN" ] || return 1
+  _sec=$(cat "$SECRET_FILE" 2>/dev/null)
+  _out="$RUNDIR/api.out"
+  if [ -n "$_body" ]; then
+    _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-5}" -o "$_out" -w '%{http_code}' \
+      -X "$_method" -H "Authorization: Bearer $_sec" -H 'Content-Type: application/json' \
+      --data "$_body" "http://127.0.0.1:${API_PORT}${_path}" 2>/dev/null)
+    _rc=$?
+  else
+    _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-5}" -o "$_out" -w '%{http_code}' \
+      -X "$_method" -H "Authorization: Bearer $_sec" \
+      "http://127.0.0.1:${API_PORT}${_path}" 2>/dev/null)
+    _rc=$?
+  fi
+  rm -f "$_out"
+  [ "$_rc" = 0 ] || return 1
+  case "$_code" in 200|204) return 0;; *) return 1;; esac
+}
+
+mihomo_set_mode() {
+  case "$1" in rule|global|direct) ;; *) return 1;; esac
+  mihomo_api_request PATCH /configs "{\"mode\":\"$1\"}"
+}
+
+preflight_runtime() {
+  pid="$ACTIVE_PROFILE"
+  valid_id "$pid" || { set_last_error "启动前检查失败：未选择有效配置文件"; return 1; }
+  cfg="$PROFILES_DIR/$pid/runtime.yaml"
+  [ -r "$cfg" ] || { set_last_error "启动前检查失败：缺少运行配置 $pid"; return 1; }
+  for _exe in "$BIN" "$BUSYBOX" "$IPT" "$IP6T" "$IP" "$SS" "$CURL_BIN" "$SETTINGS_BIN" "$FLOCK_BIN"; do
+    [ -n "$_exe" ] && [ -x "$_exe" ] || { set_last_error "启动前检查失败：缺少可执行文件 ${_exe:-busybox}"; return 1; }
+  done
+  case "$PROXY_MODE" in rule|global|direct) ;; *) set_last_error "启动前检查失败：非法代理模式"; return 1;; esac
+  case "$APP_MODE" in all|whitelist|blacklist) ;; *) set_last_error "启动前检查失败：非法应用模式"; return 1;; esac
+  validate_runtime_semantics "$cfg" || { set_last_error "启动前检查失败：$runtime_semantic_error"; return 1; }
+  if [ -r /proc/net/ip_tables_targets ] && ! grep -qw TPROXY /proc/net/ip_tables_targets; then
+    set_last_error "启动前检查失败：内核 iptables 缺少 TPROXY target"
+    return 1
+  fi
+  if ! "$IPT" -w -t mangle -L >/dev/null 2>&1; then
+    set_last_error "启动前检查失败：iptables mangle 表不可用"
+    return 1
+  fi
+  return 0
 }
 
 ports_ready() {
@@ -312,72 +713,85 @@ ports_ready() {
 start_mihomo() {
   pid="$ACTIVE_PROFILE"
   if [ -z "$pid" ]; then
-    echo "尚未选择配置文件，请先在配置页导入并选中一份配置" > "$LAST_ERRFILE"
+    set_last_error "尚未选择配置文件，请先导入并选中一份配置"
     log_msg "ERROR: no active profile configured"
     return 1
   fi
   pdir="$PROFILES_DIR/$pid"
   cfg="$pdir/runtime.yaml"
   wdir="$pdir/workdir"
-
-  if [ ! -f "$cfg" ]; then
-    echo "配置文件缺失: $pid" > "$LAST_ERRFILE"
-    log_msg "ERROR: missing $cfg"
-    return 1
-  fi
-
-  if [ ! -x "$BIN" ] || [ -z "$BUSYBOX" ] || [ ! -x "$BUSYBOX" ]; then
-    echo "Mihomo 或 BusyBox 不可执行，请检查 Root 模块安装" > "$LAST_ERRFILE"
-    log_msg "ERROR: executable missing (bin=$BIN, busybox=$BUSYBOX)"
-    return 1
-  fi
+  [ -r "$cfg" ] || { set_last_error "配置文件缺失: $pid"; log_msg "ERROR: missing runtime config"; return 1; }
+  [ -x "$BIN" ] && [ -n "$BUSYBOX" ] && [ -x "$BUSYBOX" ] || { set_last_error "mihomo 或 BusyBox 不可执行，请检查模块安装"; log_msg "ERROR: executable missing"; return 1; }
   ensure_profile_workdir "$pid"
 
-  # Ensure secret and mode in runtime.yaml match current state
-  sec=$(cat "$SECRET_FILE" 2>/dev/null)
-  if [ -n "$sec" ]; then
-    sed -i "s|^secret:.*|secret: '${sec}'|" "$cfg" 2>/dev/null || true
-  fi
-  if [ -n "$PROXY_MODE" ]; then
-    sed -i "s|^mode:.*|mode: ${PROXY_MODE}|" "$cfg" 2>/dev/null || true
-  fi
+  # Runtime config is generated/validated at commit time. Never sed it here.
+  validate_runtime_semantics "$cfg" || { set_last_error "$runtime_semantic_error"; log_msg "ERROR: runtime semantic validation failed"; return 1; }
 
-  # Validate config first
   if ! "$BIN" -t -d "$wdir" -f "$cfg" > "$RUNDIR/test.out" 2>&1; then
-    tail -n 5 "$RUNDIR/test.out" > "$LAST_ERRFILE"
+    _err=$(tail -n 5 "$RUNDIR/test.out" | tr '\n' ' ')
+    set_last_error "$_err"
     log_msg "ERROR: mihomo config test failed for $pid: $(tail -n 2 "$RUNDIR/test.out" | tr '\n' ' ')"
     return 1
   fi
-
   : > "$LAST_ERRFILE"
-  # Rotate mihomo log if too big
+
+  # Legacy logs may predate redaction; clean and rotate before launching.
+  sanitize_log_file "$MIHOMO_LOG"
+  sanitize_log_file "$LOGFILE"
   if [ -f "$MIHOMO_LOG" ]; then
     mlines=$(wc -l < "$MIHOMO_LOG" 2>/dev/null || echo 0)
     [ "$mlines" -gt 500 ] && tail -n 200 "$MIHOMO_LOG" > "${MIHOMO_LOG}.tmp" && mv "${MIHOMO_LOG}.tmp" "$MIHOMO_LOG"
   fi
 
-  # Launch mihomo with uid=0, gid=$MIHOMO_GID so it has CAP_NET_ADMIN for TPROXY
-  # while iptables --gid-owner $MIHOMO_GID cleanly exempts 100% of mihomo sockets
-  "$BUSYBOX" setuidgid 0:"$MIHOMO_GID" "$BIN" -d "$wdir" -f "$cfg" 8>&- 9>&- </dev/null >> "$MIHOMO_LOG" 2>&1 &
+  # Route mihomo stdout/stderr through a redacting FIFO. The PID captured by
+  # $! is still mihomo itself because its stdout is a FIFO, not a pipeline.
+  rm -f "$MIHOMO_FIFO" "$REDACTOR_PIDFILE"
+  "$BUSYBOX" mkfifo -m 600 "$MIHOMO_FIFO" || { set_last_error "无法创建日志 FIFO"; return 1; }
+  # Launch an external process rather than a background shell function.
+  # Some POSIX shells keep extra descriptors in a background function until it
+  # exits; a dedicated awk/sed process closes them on exec and cannot keep a
+  # command-substitution pipe or operation lock alive after ctl.sh returns.
+  if [ -n "$BUSYBOX" ] && [ -x "$BUSYBOX" ] && [ -r "$MODDIR/redact.awk" ]; then
+    "$BUSYBOX" awk -v secfile="$SECRET_FILE" -f "$MODDIR/redact.awk" < "$MIHOMO_FIFO" >> "$MIHOMO_LOG" 2>/dev/null 8>&- 9>&- &
+  else
+    sed -E 's#(https?://[^/ "@]+)@#\1***@#g; s#(https?://[^?" ]+)\?[^" ]+#\1?***#g; s#(token|access_token|password|passwd|pwd|secret|key)=[^&" ]+#***#g' < "$MIHOMO_FIFO" >> "$MIHOMO_LOG" 2>/dev/null 8>&- 9>&- &
+  fi
+  _rpid=$!
+  printf '%s\n' "$_rpid" > "$REDACTOR_PIDFILE"
+  chmod 600 "$REDACTOR_PIDFILE" 2>/dev/null || true
+
+  # uid=0 + gid=$MIHOMO_GID keeps CAP_NET_ADMIN for TPROXY while iptables
+  # --gid-owner exempts every mihomo socket from the proxy path.
+  "$BUSYBOX" setuidgid 0:"$MIHOMO_GID" "$BIN" -d "$wdir" -f "$cfg" 8>&- 9>&- </dev/null > "$MIHOMO_FIFO" 2>&1 &
   mpid=$!
   echo "$mpid" > "$MIHOMO_PIDFILE"
+  chmod 600 "$MIHOMO_PIDFILE" 2>/dev/null || true
 
   i=0
   while [ "$i" -lt 25 ]; do
     if ! kill -0 "$mpid" 2>/dev/null; then
-      tail -n 5 "$MIHOMO_LOG" > "$LAST_ERRFILE"
+      _err=$(tail -n 5 "$MIHOMO_LOG" 2>/dev/null | tr '\n' ' ')
+      set_last_error "$_err"
       log_msg "ERROR: mihomo exited early (profile=$pid)"
-      rm -f "$MIHOMO_PIDFILE"
+      stop_mihomo
       return 1
     fi
     if is_mihomo_running && ports_ready; then
+      if [ "$PROXY_MODE" != "rule" ]; then
+        if ! mihomo_set_mode "$PROXY_MODE"; then
+          set_last_error "mihomo 已启动但应用代理模式 $PROXY_MODE 失败"
+          log_msg "ERROR: failed to apply proxy mode $PROXY_MODE"
+          stop_mihomo
+          return 1
+        fi
+      fi
       log_msg "mihomo started (pid=$mpid, profile=$pid, mode=$PROXY_MODE, tproxy=$TPROXY_PORT, api=$API_PORT)"
       return 0
     fi
     sleep 0.2
     i=$((i + 1))
   done
-  echo "Mihomo 未能监听全部代理、DNS 和控制端口，请检查端口冲突" > "$LAST_ERRFILE"
+  set_last_error "mihomo 未能监听全部代理、DNS 和控制端口，请检查端口冲突"
   log_msg "ERROR: required listeners missing for pid=$mpid"
   stop_mihomo
   return 1
@@ -409,7 +823,7 @@ compute_rules_hash() {
   printf '%s|%s|%s|%s|%s' "$APP_MODE" "$wl" "$bl" "$vpn" "$(resolve_uid "$APP_PKG")"
 }
 
-install_rules() {
+_install_rules_body() {
   teardown_rules
   IFS='|' read -r APP_MODE WL_UIDS BL_UIDS VPN_UIDS OWN_UID <<EOF
 $CUR_HASH
@@ -552,7 +966,17 @@ EOF
   "$IPT" -w -t mangle -I OUTPUT 1 -j TPMETA_OUT || return 1
   rules_intact || return 1
   printf '%s' "$CUR_HASH" > "$ACTIVE_HASHFILE" || return 1
-  log_msg "rules installed (app_mode=$APP_MODE, wl=[$WL_UIDS], bl=[$BL_UIDS], vpn_bypass=[$VPN_UIDS])"
+  log_msg "rules installed (app_mode=$APP_MODE, whitelist_uids=$(printf '%s' "$WL_UIDS" | wc -w | tr -d ' '), blacklist_uids=$(printf '%s' "$BL_UIDS" | wc -w | tr -d ' '), vpn_bypass_uids=$(printf '%s' "$VPN_UIDS" | wc -w | tr -d ' '))"
+}
+
+# Fail closed: any partial iptables/ip-rule installation is torn down before
+# returning. reconcile() then stops mihomo and restores Private DNS.
+install_rules() {
+  if _install_rules_body; then
+    return 0
+  fi
+  teardown_rules
+  return 1
 }
 
 rules_intact() {
@@ -569,6 +993,17 @@ set_runtime() {
   if [ "$PREV_STATE" != "$1" ]; then
     echo "$1" > "$RUNTIME_STATEFILE.tmp" && mv "$RUNTIME_STATEFILE.tmp" "$RUNTIME_STATEFILE"
   fi
+}
+
+cleanup_runtime_locked() {
+  teardown_rules
+  stop_mihomo
+  restore_private_dns || true
+}
+
+rollback_runtime() {
+  cleanup_runtime_locked
+  set_runtime error
 }
 
 reconcile() {
@@ -604,6 +1039,9 @@ reconcile() {
       set_runtime "$target"
       log_msg "state=$target (wifi_auto_sleep=$WIFI_AUTO_SLEEP, ssid=$cur_ssid)"
     fi
+    # Stop/uninstall/sleep all hand the original Private DNS setting back.
+    # restore_private_dns is idempotent and retries a previously failed restore.
+    restore_private_dns || true
     return 0
   fi
 
@@ -614,9 +1052,28 @@ reconcile() {
 
   if ! is_mihomo_running; then
     if [ "$PREV_STATE" = active ]; then teardown_rules; fi
+    if ! preflight_runtime; then
+      log_msg "ERROR: preflight failed: $(cat "$LAST_ERRFILE" 2>/dev/null)"
+      rollback_runtime
+      return 1
+    fi
+    if ! apply_private_dns; then
+      set_last_error "无法备份或关闭 Android 私人 DNS，已放弃启动"
+      log_msg "ERROR: private DNS backup/apply failed; startup aborted"
+      rollback_runtime
+      return 1
+    fi
     if ! start_mihomo; then
-      teardown_rules
-      set_runtime error
+      log_msg "ERROR: mihomo start failed; rolled back"
+      rollback_runtime
+      return 1
+    fi
+  else
+    # Keep the setting under custody if a previous restore was incomplete.
+    if ! apply_private_dns; then
+      set_last_error "无法确认 Android 私人 DNS 状态，已回滚"
+      log_msg "ERROR: private DNS custody failed while running; rolled back"
+      rollback_runtime
       return 1
     fi
   fi
@@ -625,11 +1082,9 @@ reconcile() {
   PREV_HASH=$(cat "$ACTIVE_HASHFILE" 2>/dev/null || echo "")
   if [ "$force_restart" = "1" ] || ! rules_intact || [ "$CUR_HASH" != "$PREV_HASH" ]; then
     if ! install_rules; then
-      teardown_rules
-      stop_mihomo
-      echo "透明代理规则安装或校验失败，已撤销转发" > "$LAST_ERRFILE"
+      set_last_error "透明代理规则安装或校验失败，已撤销转发"
       log_msg "ERROR: rule setup failed, rolled back"
-      set_runtime error
+      rollback_runtime
       return 1
     fi
   fi

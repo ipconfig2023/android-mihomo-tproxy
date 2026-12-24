@@ -1,0 +1,20 @@
+#!/bin/sh
+# Mock Android `settings` backed by files in MOCK_STATE_DIR.
+dir="${MOCK_STATE_DIR:?}"; mkdir -p "$dir"
+op="$1"; ns="$2"; key="$3"; val="$4"
+file="$dir/${ns}_${key}"
+case "$op" in
+  get)
+    if [ -s "$file" ]; then cat "$file"; else echo "null"; fi
+    ;;
+  put)
+    if [ "${MOCK_SETTINGS_PUT_FAIL:-0}" = "1" ]; then exit 1; fi
+    if [ "$val" = "off" ] && [ "${MOCK_SETTINGS_FAIL_OFF:-0}" = "1" ]; then exit 1; fi
+    printf '%s' "$val" > "$file"
+    ;;
+  delete)
+    rm -f "$file"
+    echo "Deleted 1"
+    ;;
+  *) exit 2 ;;
+esac

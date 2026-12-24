@@ -1,0 +1,9 @@
+#!/bin/sh
+printf 'ip6tables %s\n' "$*" >> "${MOCK_CMD_LOG:?}"
+case " $* " in
+  *" -D "*) exit 1 ;;
+esac
+if [ -n "${MOCK_IP6T_FAIL_ON:-}" ]; then
+  case "$*" in *"${MOCK_IP6T_FAIL_ON}"*) exit 1 ;; esac
+fi
+exit 0

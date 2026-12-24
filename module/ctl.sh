@@ -4,7 +4,19 @@ MODDIR=${0%/*}
 . "$MODDIR/lib.sh"
 
 json_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\r//g' | tr '\n' ' '
+  # Valid JSON string escaping for arbitrary status text:
+  # backslash, quote, CR, LF, TAB are escaped; other C0 controls and DEL are
+  # replaced by a space so a hostile SSID/error message cannot break the JSON.
+  printf '%s' "$1" \
+    | tr '\000-\010\013\014\016-\037\177' ' ' \
+    | awk 'BEGIN { ORS = "" } {
+        gsub(/\\/, "\\\\")
+        gsub(/"/, "\\\"")
+        gsub(/\r/, "\\r")
+        gsub(/\t/, "\\t")
+        if (NR > 1) printf "\\n"
+        printf "%s", $0
+      }'
 }
 
 cmd_status() {
@@ -25,7 +37,6 @@ cmd_status() {
   if [ -n "$cur_ssid" ] && is_ssid_in_bypass_list "$cur_ssid"; then
     onbypass="true"
   fi
-  sec=$(cat "$SECRET_FILE" 2>/dev/null)
   lerr=$(cat "$LAST_ERRFILE" 2>/dev/null)
   if [ "$rstate" = active ] && { [ "$mrun" != true ] || [ "$rintact" != true ]; }; then
     rstate=error
@@ -42,8 +53,16 @@ cmd_status() {
   wlcnt=$(awk '!/^[[:space:]]*(#|$)/{c++} END{print c+0}' "$WHITELIST_CONF" 2>/dev/null || echo 0)
   blcnt=$(awk '!/^[[:space:]]*(#|$)/{c++} END{print c+0}' "$BLACKLIST_CONF" 2>/dev/null || echo 0)
   wificnt=$(awk '!/^[[:space:]]*(#|$)/{c++} END{print c+0}' "$WIFI_BYPASS_CONF" 2>/dev/null || echo 0)
-
-  printf '{"enabled":%s,"runtimeState":"%s","mihomoRunning":%s,"mihomoPid":"%s","daemonRunning":%s,"rulesIntact":%s,"activeProfile":"%s","proxyMode":"%s","appMode":"%s","wifiAutoSleep":%s,"currentWifiSsid":"%s","onBypassWifi":%s,"wifiBypassCount":%d,"restoreOnBoot":%s,"bypassVpnApps":%s,"vpnBypassCount":%d,"whitelistCount":%d,"blacklistCount":%d,"secret":"%s","apiPort":%d,"mixedPort":%d,"tproxyPort":%d,"lastError":"%s"}\n' \
+  secret_configured=false
+  [ -s "$SECRET_FILE" ] && secret_configured=true
+  private_dns_backed_up=false
+  private_dns_snapshot_valid && private_dns_backed_up=true
+  active_iface=$(get_active_interface)
+  ipv4_addr=$(get_interface_ipv4 "$active_iface")
+  ipv6_addr=$(get_interface_ipv6 "$active_iface")
+  # Never include the API secret itself in status. Root callers that really
+  # need it use the explicit `get-api-secret` command instead.
+  printf '{"enabled":%s,"runtimeState":"%s","mihomoRunning":%s,"mihomoPid":"%s","daemonRunning":%s,"rulesIntact":%s,"activeProfile":"%s","proxyMode":"%s","appMode":"%s","wifiAutoSleep":%s,"currentWifiSsid":"%s","onBypassWifi":%s,"wifiBypassCount":%d,"restoreOnBoot":%s,"bypassVpnApps":%s,"vpnBypassCount":%d,"whitelistCount":%d,"blacklistCount":%d,"apiSecretConfigured":%s,"apiPort":%d,"mixedPort":%d,"tproxyPort":%d,"dnsPort":%d,"privateDnsMode":"off-for-proxied-apps","privateDnsBackedUp":%s,"ipv6Policy":"block-external-for-proxied-apps","hotspotClients":"unsupported-output-only","activeInterface":"%s","ipv4Address":"%s","ipv6Address":"%s","lastError":"%s"}\n' \
     "$([ "$ENABLED" = "1" ] && echo true || echo false)" \
     "$(json_escape "$rstate")" \
     "$mrun" \
@@ -60,8 +79,12 @@ cmd_status() {
     "$([ "$RESTORE_ON_BOOT" = "1" ] && echo true || echo false)" \
     "$([ "$BYPASS_VPN_APPS" = "1" ] && echo true || echo false)" \
     "$vpncnt" "$wlcnt" "$blcnt" \
-    "$(json_escape "$sec")" \
-    "$API_PORT" "$MIXED_PORT" "$TPROXY_PORT" \
+    "$secret_configured" \
+    "$API_PORT" "$MIXED_PORT" "$TPROXY_PORT" "$DNS_PORT" \
+    "$private_dns_backed_up" \
+    "$(json_escape "$active_iface")" \
+    "$(json_escape "$ipv4_addr")" \
+    "$(json_escape "$ipv6_addr")" \
     "$(json_escape "$lerr")"
 }
 
@@ -169,29 +192,51 @@ case "$cmd" in
     lock_acquire || exit 1
     load_state
     need_restart=0
+    previous_value=""
     case "$key" in
-      ENABLED) ENABLED="$val" ;;
-      ACTIVE_PROFILE) ACTIVE_PROFILE="$val"; need_restart=1 ;;
-      PROXY_MODE) PROXY_MODE="$val" ;;
-      APP_MODE) APP_MODE="$val" ;;
-      WIFI_AUTO_SLEEP) WIFI_AUTO_SLEEP="$val"; rm -f "$WIFI_OVERRIDE" ;;
-      RESTORE_ON_BOOT) RESTORE_ON_BOOT="$val" ;;
-      BYPASS_VPN_APPS) BYPASS_VPN_APPS="$val" ;;
+      ENABLED) previous_value="$ENABLED"; ENABLED="$val" ;;
+      ACTIVE_PROFILE) previous_value="$ACTIVE_PROFILE"; ACTIVE_PROFILE="$val"; need_restart=1 ;;
+      PROXY_MODE) previous_value="$PROXY_MODE"; PROXY_MODE="$val" ;;
+      APP_MODE) previous_value="$APP_MODE"; APP_MODE="$val" ;;
+      WIFI_AUTO_SLEEP) previous_value="$WIFI_AUTO_SLEEP"; WIFI_AUTO_SLEEP="$val"; rm -f "$WIFI_OVERRIDE" ;;
+      RESTORE_ON_BOOT) previous_value="$RESTORE_ON_BOOT"; RESTORE_ON_BOOT="$val" ;;
+      BYPASS_VPN_APPS) previous_value="$BYPASS_VPN_APPS"; BYPASS_VPN_APPS="$val" ;;
       *) lock_release; echo "Unknown key: $key" >&2; exit 2 ;;
     esac
     save_state || exit 1
     if [ "$key" = "PROXY_MODE" ]; then
-      # Also patch runtime.yaml mode line so restarts keep it
-      cfg="$PROFILES_DIR/$ACTIVE_PROFILE/runtime.yaml"
-      [ -f "$cfg" ] && sed -i "s|^mode:.*|mode: ${PROXY_MODE}|" "$cfg" 2>/dev/null || true
+      # Never edit runtime.yaml. If the kernel is live, change its mode in
+      # memory through the authenticated API; otherwise the saved state is
+      # applied by start_mihomo() on the next start.
+      if is_mihomo_running; then
+        if mihomo_set_mode "$PROXY_MODE"; then
+          log_msg "proxy mode changed at runtime to $PROXY_MODE"
+          rc=0
+        else
+          PROXY_MODE="$previous_value"
+          save_state || true
+          echo "Failed to apply proxy mode; previous mode restored" >&2
+          rc=1
+        fi
+      else
+        rc=0
+      fi
     else
       reconcile "$need_restart"
+      rc=$?
     fi
-    rc=$?
     lock_release
     ensure_daemon_alive
     cmd_status
     exit $rc
+    ;;
+  get-api-secret)
+    # Explicit root-only interface for controller integrations. The value is
+    # never included in status, logs, or normal command output.
+    [ "$(id -u)" = "0" ] || { echo "root required" >&2; exit 1; }
+    [ -s "$SECRET_FILE" ] || { echo "API secret not configured" >&2; exit 1; }
+    cat "$SECRET_FILE"
+    printf '\n'
     ;;
   get-wifi-bypass)
     cat "$WIFI_BYPASS_CONF" 2>/dev/null || true
@@ -259,8 +304,20 @@ case "$cmd" in
     stage="$PROFILES_DIR/$token"
     dest="$PROFILES_DIR/$pid"
     [ -s "$stage/raw.yaml" ] && [ -s "$stage/runtime.yaml" ] || exit 1
+    # raw.yaml is the untouched source; runtime.yaml is the independently
+    # generated candidate. Validate its security-critical semantics before it
+    # can ever become the active runtime.
+    if ! validate_runtime_semantics "$stage/runtime.yaml"; then
+      echo "Rejected generated runtime: $runtime_semantic_error" >&2
+      lock_release
+      exit 1
+    fi
     ensure_profile_workdir "$pid"
-    "$BIN" -t -d "$dest/workdir" -f "$stage/runtime.yaml" 2>&1 || exit 1
+    if ! "$BIN" -t -d "$dest/workdir" -f "$stage/runtime.yaml" > "$RUNDIR/test.out" 2>&1; then
+      redact_stream < "$RUNDIR/test.out" >&2
+      lock_release
+      exit 1
+    fi
     if [ -f "$dest/raw.yaml" ]; then
       cp "$dest/raw.yaml" "$stage/previous" || exit 1
     fi
@@ -269,6 +326,7 @@ case "$cmd" in
       if [ -f "$stage/previous" ]; then mv "$stage/previous" "$dest/raw.yaml"; else rm -f "$dest/raw.yaml"; fi
       exit 1
     fi
+    chmod 600 "$dest/runtime.yaml" "$dest/raw.yaml" 2>/dev/null || true
     rm -rf "$stage"
     lock_release
     echo OK
@@ -287,6 +345,13 @@ case "$cmd" in
     tmp="$PROFILES_DIR/$pid/${kind}.yaml.tmp.$$"
     cat > "$tmp" || exit 1
     chmod 600 "$tmp"
+    if [ "$kind" = "runtime" ]; then
+      if ! validate_runtime_semantics "$tmp"; then
+        echo "Rejected runtime config: $runtime_semantic_error" >&2
+        rm -f "$tmp"
+        exit 1
+      fi
+    fi
     mv "$tmp" "$PROFILES_DIR/$pid/${kind}.yaml" || exit 1
     echo "OK"
     ;;
@@ -316,6 +381,10 @@ case "$cmd" in
     pid="$1"
     valid_id "$pid" || exit 2
     [ -n "$pid" ] || exit 2
+    validate_runtime_semantics "$PROFILES_DIR/$pid/runtime.yaml" || {
+      echo "Invalid runtime config: $runtime_semantic_error" >&2
+      exit 1
+    }
     ensure_profile_workdir "$pid"
     "$BIN" -t -d "$PROFILES_DIR/$pid/workdir" -f "$PROFILES_DIR/$pid/runtime.yaml" 2>&1
     exit $?
@@ -349,10 +418,10 @@ case "$cmd" in
     ;;
   logs)
     echo "=== Daemon Log ==="
-    tail -n 60 "$LOGFILE" 2>/dev/null || echo "(empty)"
+    tail -n 60 "$LOGFILE" 2>/dev/null | redact_stream || echo "(empty)"
     echo ""
     echo "=== Mihomo Core Log ==="
-    tail -n 80 "$MIHOMO_LOG" 2>/dev/null || echo "(empty)"
+    tail -n 80 "$MIHOMO_LOG" 2>/dev/null | redact_stream || echo "(empty)"
     ;;
   list-cmfa)
     base="/data/user/0/com.github.metacubex.clash.meta/files/imported"
@@ -371,7 +440,7 @@ case "$cmd" in
     [ -f "$f" ] && cat "$f" || exit 1
     ;;
   *)
-    echo "Usage: ctl.sh {status|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|set-packages|logs|list-cmfa|read-cmfa}" >&2
+    echo "Usage: ctl.sh {status|get-api-secret|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|set-packages|logs|list-cmfa|read-cmfa}" >&2
     exit 2
     ;;
 esac

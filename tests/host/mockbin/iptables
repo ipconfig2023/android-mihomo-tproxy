@@ -1,0 +1,11 @@
+#!/bin/sh
+# State-less iptables mock: logs invocations; -D returns failure to terminate
+# teardown loops. MOCK_IPT_FAIL_ON simulates a mid-install rule failure.
+printf 'iptables %s\n' "$*" >> "${MOCK_CMD_LOG:?}"
+case " $* " in
+  *" -D "*) exit 1 ;;
+esac
+if [ -n "${MOCK_IPT_FAIL_ON:-}" ]; then
+  case "$*" in *"${MOCK_IPT_FAIL_ON}"*) exit 1 ;; esac
+fi
+exit 0

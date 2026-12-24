@@ -1,0 +1,8 @@
+#!/bin/sh
+pidfile="${TPROXY_DATADIR:?}/run/mihomo.pid"
+[ -s "$pidfile" ] || exit 0
+pid=$(cat "$pidfile")
+for spec in "tcp 7890" "tcp 7893" "tcp 19093" "tcp 1053" "udp 7893" "udp 1053" "udp 7890"; do
+  set -- $spec
+  printf '%s UNCONN 0 0 127.0.0.1:%s 0.0.0.0:* users:(("mihomo",pid=%s,fd=7))\n' "$1" "$2" "$pid"
+done

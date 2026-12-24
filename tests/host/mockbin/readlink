@@ -1,0 +1,10 @@
+#!/bin/sh
+# Fake mihomo is a shell script in host tests, so /proc/PID/exe points at the
+# interpreter. Present the configured binary path to is_mihomo_running().
+case "$1" in
+  /proc/*/exe)
+    if [ -n "${MOCK_READLINK_AS_BIN:-}" ] && [ -e "$1" ]; then printf '%s\n' "$MOCK_READLINK_AS_BIN"; exit 0; fi
+    exit 1
+    ;;
+esac
+exec /usr/bin/readlink "$@"

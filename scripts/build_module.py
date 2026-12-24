@@ -11,6 +11,7 @@ import argparse
 import gzip
 import hashlib
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -46,6 +47,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--mihomo", help="path to an already decompressed android arm64 mihomo binary")
     ap.add_argument("--version", default=DEFAULT_VERSION)
+    ap.add_argument(
+        "--sha256",
+        help="expected SHA-256 of the uncompressed binary; required for any version other than %s" % DEFAULT_VERSION,
+    )
     ap.add_argument("--output", help="output zip path (default: dist/TProxyMeta-mihomo-<version>-arm64.zip)")
     args = ap.parse_args()
 
@@ -76,8 +81,18 @@ def main() -> int:
 
         actual = sha256_file(binary)
         print(f"mihomo sha256: {actual}")
-        if version == DEFAULT_VERSION and actual.lower() != EXPECTED_SHA256:
-            sys.exit("SHA-256 mismatch for pinned mihomo release; refusing to build")
+        if args.sha256:
+            expected = args.sha256.strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", expected):
+                sys.exit("--sha256 must be exactly 64 hexadecimal characters")
+        elif version == DEFAULT_VERSION:
+            expected = EXPECTED_SHA256
+        else:
+            sys.exit(
+                f"--sha256 is required for mihomo {version}; only {DEFAULT_VERSION} has a built-in pinned digest"
+            )
+        if actual.lower() != expected:
+            sys.exit("SHA-256 mismatch for mihomo binary; refusing to build")
         if binary.stat().st_size < 10 * 1024 * 1024:
             sys.exit("mihomo binary looks too small")
 

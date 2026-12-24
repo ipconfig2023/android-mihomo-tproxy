@@ -1,0 +1,13 @@
+#!/bin/sh
+case "$*" in
+  "package list packages -U")
+    [ -n "${MOCK_CMD_LIST:-}" ] && cat "$MOCK_CMD_LIST"
+    ;;
+  "package query-services"*)
+    [ -n "${MOCK_VPN_COMPONENTS:-}" ] && cat "$MOCK_VPN_COMPONENTS"
+    ;;
+  "wifi status")
+    [ -n "${MOCK_WIFI_LINE_FILE:-}" ] && [ -r "$MOCK_WIFI_LINE_FILE" ] && cat "$MOCK_WIFI_LINE_FILE"
+    ;;
+esac
+exit 0
