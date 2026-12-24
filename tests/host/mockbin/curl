@@ -1,11 +1,29 @@
 #!/bin/sh
-# Mock HTTP client. Only the status code and invocation flags matter here.
+# Mock HTTP client for host tests.
+# - -w: emit the configured HTTP status code
+# - -o FILE: write the configured API body to FILE (unless /dev/null)
+# - neither: emit the API body on stdout (legacy helper use)
+outfile=""
+want_code=0
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then outfile="$arg"; prev=""; continue; fi
+  if [ "$arg" = "-o" ]; then prev="-o"; continue; fi
+  case "$arg" in
+    -w|*%\{http_code\}*) want_code=1 ;;
+  esac
+done
 printf 'curl %s\n' "$*" >> "${MOCK_CMD_LOG:?}"
-if [ "${MOCK_CURL_FAIL:-0}" = "1" ]; then printf '000'; exit 7; fi
-case " $* " in
-  *" -w "*|*" -w"*) printf '%s' "${MOCK_CURL_CODE:-204}" ;;
-  *)
-    if [ -n "${MOCK_API_BODY:-}" ]; then printf '%s' "$MOCK_API_BODY"; else printf '%s' '{"version":"v1.19.35-meta-mock","mode":"rule"}'; fi
-    ;;
-esac
+if [ "${MOCK_CURL_FAIL:-0}" = "1" ]; then
+  [ "$want_code" = 1 ] && printf '000'
+  exit 7
+fi
+if [ -n "$outfile" ] && [ "$outfile" != "/dev/null" ]; then
+  if [ -n "${MOCK_API_BODY:-}" ]; then printf '%s' "$MOCK_API_BODY" > "$outfile"; else printf '%s' '{"version":"v1.19.35-meta-mock","mode":"rule"}' > "$outfile"; fi
+fi
+if [ "$want_code" = 1 ]; then
+  printf '%s' "${MOCK_CURL_CODE:-204}"
+else
+  if [ -n "${MOCK_API_BODY:-}" ]; then printf '%s' "$MOCK_API_BODY"; else printf '%s' '{"version":"v1.19.35-meta-mock","mode":"rule"}'; fi
+fi
 exit 0

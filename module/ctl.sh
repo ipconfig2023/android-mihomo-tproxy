@@ -2,6 +2,7 @@
 # Synchronous control CLI for TProxy Meta (invoked by Android App via su -c)
 MODDIR=${0%/*}
 . "$MODDIR/lib.sh"
+CMFA_DIR="${TPROXY_CMFA_DIR:-/data/user/0/com.github.metacubex.clash.meta/files/imported}"
 
 json_escape() {
   # Valid JSON string escaping for arbitrary status text:
@@ -234,9 +235,10 @@ case "$cmd" in
     # Controller-safe gateway: ctl.sh authenticates to mihomo internally and
     # returns only the allowlisted API response. The secret never crosses
     # stdout to the calling app. Supported:
-    #   api version|configs|proxies|providers|rules|connections
+    #   api version|rules|connections
     #   api close-connections
     #   api refresh <provider>
+    # Raw configs/proxies/providers dumps are intentionally not exposed.
     mihomo_api_proxy "$@"
     rc=$?
     [ "$rc" = 2 ] && echo "Unsupported or invalid API operation" >&2
@@ -287,7 +289,7 @@ case "$cmd" in
     ;;
   get-profiles)
     if [ -f "$PROFILES_DIR/index.json" ]; then
-      cat "$PROFILES_DIR/index.json"
+      redact_stream < "$PROFILES_DIR/index.json"
     else
       echo "[]"
     fi
@@ -319,6 +321,7 @@ case "$cmd" in
     ensure_profile_workdir "$pid"
     if ! "$BIN" -t -d "$dest/workdir" -f "$stage/runtime.yaml" > "$RUNDIR/test.out" 2>&1; then
       redact_stream < "$RUNDIR/test.out" >&2
+      rm -f "$RUNDIR/test.out"
       lock_release
       exit 1
     fi
@@ -365,7 +368,7 @@ case "$cmd" in
     kind="${2:-raw}"
     case "$kind" in raw|runtime) ;; *) exit 2;; esac
     f="$PROFILES_DIR/$pid/${kind}.yaml"
-    [ -f "$f" ] && cat "$f" || exit 1
+    [ -f "$f" ] && redact_config_output < "$f" || exit 1
     ;;
   delete-profile)
     pid="$1"
@@ -390,8 +393,11 @@ case "$cmd" in
       exit 1
     }
     ensure_profile_workdir "$pid"
-    "$BIN" -t -d "$PROFILES_DIR/$pid/workdir" -f "$PROFILES_DIR/$pid/runtime.yaml" 2>&1
-    exit $?
+    "$BIN" -t -d "$PROFILES_DIR/$pid/workdir" -f "$PROFILES_DIR/$pid/runtime.yaml" > "$RUNDIR/test.out" 2>&1
+    rc=$?
+    redact_config_output < "$RUNDIR/test.out"
+    rm -f "$RUNDIR/test.out"
+    exit "$rc"
     ;;
   get-packages)
     kind="$1"
@@ -428,20 +434,19 @@ case "$cmd" in
     tail -n 80 "$MIHOMO_LOG" 2>/dev/null | redact_stream || echo "(empty)"
     ;;
   list-cmfa)
-    base="/data/user/0/com.github.metacubex.clash.meta/files/imported"
-    if [ -d "$base" ]; then
-      for d in "$base"/*; do
+    if [ -d "$CMFA_DIR" ]; then
+      for d in "$CMFA_DIR"/*; do
         [ -f "$d/config.yaml" ] && echo "$(basename "$d")"
       done
-    fi
+    fi | redact_stream
     ;;
   read-cmfa)
     uuid="$1"
     case "$uuid" in
       */*|*..*) exit 2 ;;
     esac
-    f="/data/user/0/com.github.metacubex.clash.meta/files/imported/$uuid/config.yaml"
-    [ -f "$f" ] && cat "$f" || exit 1
+    f="$CMFA_DIR/$uuid/config.yaml"
+    [ -f "$f" ] && redact_config_output < "$f" || exit 1
     ;;
   *)
     echo "Usage: ctl.sh {status|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|set-packages|logs|list-cmfa|read-cmfa}" >&2

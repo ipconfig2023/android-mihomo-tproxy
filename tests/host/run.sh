@@ -39,6 +39,7 @@ export TPROXY_CURL="$ROOT/mockbin/curl"
 export TPROXY_SETTINGS_BIN="$ROOT/mockbin/settings"
 export TPROXY_FLOCK_BIN="/usr/bin/flock"
 export TPROXY_PACKAGES_LIST="$ROOT/packages.fallback"
+export TPROXY_CMFA_DIR="$ROOT/cmfa"
 export MOCK_STATE_DIR="$SETTINGS_DIR"
 export MOCK_CMD_LOG="$LOG"
 export MOCK_CMD_LIST="$ROOT/packages.uids"
@@ -127,6 +128,12 @@ reset_runtime_files() {
 pass() { echo "  PASS  $*"; }
 fail() { echo "  FAIL  $*" >&2; exit 1; }
 assert_eq() { [ "$1" = "$2" ] || fail "$3 (got '$1', expected '$2')"; }
+assert_no_sensitive() {
+  _label="$1"; _text="$2"
+  for _needle in "$SECRET" "SUBSCRIPTION_TOKEN_ABC" "P@ssw0rd-UUID" "11111111-2222-3333-4444-555555555555"; do
+    case "$_text" in *"$_needle"*) fail "$_label leaked sensitive test material";; esac
+  done
+}
 
 echo "[1] semantic validation of generated runtime config"
 cp "$ROOT/runtime.good.yaml" "$ROOT/good.yaml"
@@ -196,6 +203,25 @@ wait "$UNRELATED_PID" 2>/dev/null || true
 [ ! -e "$DATA/run/mihomo.redactor.pid" ] || fail "stale redactor pidfile not removed"
 pass "redactor PID is validated by cmdline; unrelated PID untouched"
 
+# A zombie redactor must be rejected from /proc/PID/stat without blocking on
+# its cmdline (some Android kernels block reads of zombie cmdline).
+python3 - "$ROOT/zombie.pid" <<'PY' &
+import os, sys, time
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+open(sys.argv[1], "w").write(str(pid))
+time.sleep(20)
+PY
+ZPARENT=$!
+for i in $(seq 1 50); do [ -s "$ROOT/zombie.pid" ] && break; sleep 0.1; done
+ZPID=$(cat "$ROOT/zombie.pid")
+printf '%s\n' "$ZPID" > "$DATA/run/mihomo.redactor.pid"
+if ! timeout 5 /bin/sh -c '. "$1/lib.sh"; stop_mihomo' sh "$MOD"; then fail "stop_mihomo blocked on zombie redactor cmdline"; fi
+kill "$ZPARENT" 2>/dev/null || true
+wait "$ZPARENT" 2>/dev/null || true
+pass "zombie redactor rejected without blocking"
+
 # If the redactor cannot start, startup aborts before launching mihomo and
 # before it can block opening the FIFO.
 write_state 1 rule
@@ -254,7 +280,7 @@ pass "status JSON has no secret and reports policy/interface correctly"
 if /bin/sh "$MOD/ctl.sh" get-api-secret >/dev/null 2>&1; then fail "removed get-api-secret command still exists"; fi
 api_out=$(/bin/sh "$MOD/ctl.sh" api version)
 assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","mode":"rule"}' "ctl api version body"
-case "$api_out" in *"$SECRET"*) fail "ctl api output leaked the API secret";; esac
+assert_no_sensitive "ctl api version" "$api_out"
 : > "$LOG"
 api_out=$(/bin/sh "$MOD/ctl.sh" api refresh mj)
 assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","mode":"rule"}' "ctl api refresh body"
@@ -263,7 +289,61 @@ grep -Fq -- "/providers/proxies/mj" "$LOG" || fail "ctl api refresh path"
 before=$(wc -l < "$LOG")
 if /bin/sh "$MOD/ctl.sh" api refresh '../bad' >/dev/null 2>&1; then fail "ctl api refresh accepted traversal"; fi
 assert_eq "$(wc -l < "$LOG")" "$before" "invalid provider must not reach curl"
-pass "restricted ctl api gateway; no command returns the API secret"
+
+# Even if a compromised/buggy core returns credential-looking fields on an
+# allowed endpoint, ctl.sh filters the JSON before writing stdout.
+MALICIOUS_API='{"version":"v1.19.35-meta-mock","secret":"'"$SECRET"'","password":"P@ssw0rd-UUID","uuid":"11111111-2222-3333-4444-555555555555","token":"SUBSCRIPTION_TOKEN_ABC","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","nested":{"password":"nested-secret","rules":[]}}'
+: > "$LOG"
+for op in version rules connections close-connections; do
+  api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api "$op") || fail "sanitized API op failed: $op"
+  assert_no_sensitive "ctl api $op" "$api_out"
+  printf '%s' "$api_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["password"]=="[REDACTED]" and d["secret"]=="[REDACTED]" and d["uuid"]=="[REDACTED]" and d["token"]=="[REDACTED]" and d["url"]=="[REDACTED]" and d["nested"]["password"]=="[REDACTED]"' || fail "API field redaction/JSON shape: $op"
+done
+api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api refresh mj) || fail "sanitized API refresh failed"
+assert_no_sensitive "ctl api refresh" "$api_out"
+
+# Raw credential-bearing dumps are no longer exposed at all.
+for op in configs proxies providers get-api-secret; do
+  before=$(wc -l < "$LOG")
+  if /bin/sh "$MOD/ctl.sh" api "$op" >/dev/null 2>&1; then fail "unsafe ctl api operation still accepted: $op"; fi
+  assert_eq "$(wc -l < "$LOG")" "$before" "rejected API op must not reach curl: $op"
+done
+pass "restricted ctl api gateway filters responses; raw credential dumps removed"
+
+# Config-reading commands must return redacted text by default.
+mkdir -p "$ROOT/cmfa/11111111-2222-3333-4444-555555555555"
+cat > "$DATA/profiles/main/raw.yaml" <<EOF
+mixed-port: 7890
+secret: '$SECRET'
+proxies:
+  - {name: demo, type: vless, server: example.invalid, uuid: 11111111-2222-3333-4444-555555555555, password: P@ssw0rd-UUID}
+proxy-providers:
+  ovo:
+    url: https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC
+EOF
+cat > "$ROOT/cmfa/11111111-2222-3333-4444-555555555555/config.yaml" <<EOF
+proxies:
+  - {name: foreign, type: vmess, server: example.invalid, uuid: 11111111-2222-3333-4444-555555555555, password: P@ssw0rd-UUID}
+EOF
+cat > "$DATA/profiles/index.json" <<EOF
+[{"id":"main","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","secret":"$SECRET"}]
+EOF
+for spec in "read-profile main raw" "read-profile main runtime" "read-cmfa 11111111-2222-3333-4444-555555555555" "get-profiles"; do
+  # shellcheck disable=SC2086
+  out=$(/bin/sh "$MOD/ctl.sh" $spec)
+  assert_no_sensitive "ctl $spec" "$out"
+done
+printf '%s' "$out" | grep -Fq 'SUBSCRIPTION_TOKEN_ABC' && fail "get-profiles leaked token"
+profile_out=$(/bin/sh "$MOD/ctl.sh" read-profile main raw)
+printf '%s' "$profile_out" | grep -Fq 'REDACTED' || fail "read-profile raw not redacted"
+printf '%s' "$profile_out" | grep -Fq 'password' && { printf '%s' "$profile_out" | grep -Eq 'password: P@ssw0rd' && fail "read-profile password leaked"; }
+runtime_out=$(/bin/sh "$MOD/ctl.sh" read-profile main runtime)
+printf '%s' "$runtime_out" | grep -Fq '[REDACTED]' || fail "read-profile runtime not redacted"
+cmfa_out=$(/bin/sh "$MOD/ctl.sh" read-cmfa 11111111-2222-3333-4444-555555555555)
+printf '%s' "$cmfa_out" | grep -Fq '[REDACTED]' || fail "read-cmfa not redacted"
+test_out=$(MOCK_TEST_OUTPUT_LEAK=1 /bin/sh "$MOD/ctl.sh" test-config main)
+assert_no_sensitive "ctl test-config" "$test_out"
+pass "read-profile/read-cmfa/get-profiles/test-config outputs are redacted"
 
 # Hostile SSID must still yield parseable JSON and preserve characters.
 python3 - "$ROOT/ssid.txt" <<'PY'

@@ -95,6 +95,18 @@ redact_stream() {
   fi
 }
 
+# Redaction for YAML/JSON configuration text shown by ctl.sh read-profile,
+# read-cmfa and get-profiles. Block-style YAML lines are replaced wholesale;
+# flow-style maps `{name: ..., uuid: ..., password: ...}` are scrubbed field by
+# field. URLs/queries and the literal local API secret are then handled by
+# redact_stream.
+redact_config_output() {
+  sed -E '
+    s/^([[:space:]]*(-[[:space:]]+)?(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url|obfs-password|obfs_password)[[:space:]]*:[[:space:]]*).*/\1"[REDACTED]"/g
+    s/([,{][[:space:]]*(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url|obfs-password|obfs_password)[[:space:]]*:[[:space:]]*)("[^"]*"|[^,}[:space:]]+)/\1"[REDACTED]"/g
+  ' | redact_stream
+}
+
 redact_text() {
   printf '%s\n' "$1" | redact_stream
 }
@@ -149,11 +161,26 @@ lock_release() {
   fi
 }
 
+proc_cmdline_has() {
+  _pc_pid="$1"
+  _pc_needle="$2"
+  case "$_pc_pid" in ''|*[!0-9]*) return 1;; esac
+  [ -r "/proc/$_pc_pid/stat" ] || return 1
+  # Never read cmdline of a zombie: on some Android kernels that blocks.
+  _pc_state=$(awk '{print $3}' "/proc/$_pc_pid/stat" 2>/dev/null)
+  case "$_pc_state" in ''|Z|X|x) return 1;; esac
+  [ -r "/proc/$_pc_pid/cmdline" ] || return 1
+  _pc_cmd=$(tr '\000' ' ' < "/proc/$_pc_pid/cmdline" 2>/dev/null) || return 1
+  case " $_pc_cmd " in
+    *" $_pc_needle "*) return 0 ;;
+  esac
+  return 1
+}
+
 daemon_pid_valid() {
   _dpid="$1"
   case "$_dpid" in ''|*[!0-9]*) return 1;; esac
-  [ -r "/proc/$_dpid/cmdline" ] || return 1
-  tr '\000' '\n' < "/proc/$_dpid/cmdline" 2>/dev/null | grep -Fxq "$MODDIR/service.sh"
+  proc_cmdline_has "$_dpid" "$MODDIR/service.sh"
 }
 
 daemon_running() {
@@ -585,8 +612,7 @@ is_mihomo_running() {
 redactor_pid_valid() {
   _rpid_check="$1"
   case "$_rpid_check" in ''|*[!0-9]*) return 1;; esac
-  [ -r "/proc/$_rpid_check/cmdline" ] || return 1
-  tr '\000' '\n' < "/proc/$_rpid_check/cmdline" 2>/dev/null | grep -Fxq "$MODDIR/redact.awk"
+  proc_cmdline_has "$_rpid_check" "$MODDIR/redact.awk"
 }
 
 redactor_running() {
@@ -748,18 +774,28 @@ mihomo_set_mode() {
   mihomo_api_request PATCH /configs "{\"mode\":\"$1\"}"
 }
 
-# Restricted API gateway for controller apps. ctl.sh keeps the API secret
-# private and only exposes explicit, read-only/known operations. No arbitrary
-# URL, method, header or body may be supplied by the caller.
+# Field-level filtering applied to every API response returned by ctl.sh api.
+# It is defence in depth on top of the safe endpoint allowlist: sensitive JSON
+# fields are replaced and URL query strings / the literal API secret are
+# scrubbed before any byte reaches stdout.
+sanitize_api_output() {
+  sed -E '
+    s/("(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url)"[[:space:]]*:[[:space:]]*)"([^"\\]|\\.)*"/\1"[REDACTED]"/g
+    s/("(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url)"[[:space:]]*:[[:space:]]*)([0-9]+|true|false|null)/\1"[REDACTED]"/g
+  ' | redact_stream
+}
+
+# Restricted API gateway for controller apps. Only safe read/control
+# operations are exposed. Raw /configs, /proxies and /providers dumps are
+# intentionally absent because they may contain credentials or URLs.
+# Every successful body is captured privately first and passed through
+# sanitize_api_output before being written to stdout.
 mihomo_api_proxy() {
   _op="${1:-}"
   shift 2>/dev/null || true
   _method=GET
   case "$_op" in
     version) _path=/version ;;
-    configs) _path=/configs ;;
-    proxies) _path=/proxies ;;
-    providers) _path=/providers/proxies ;;
     rules) _path=/rules ;;
     connections) _path=/connections ;;
     close-connections) _method=DELETE; _path=/connections ;;
@@ -774,9 +810,25 @@ mihomo_api_proxy() {
   esac
   [ -s "$SECRET_FILE" ] && [ -x "$CURL_BIN" ] || return 1
   _sec=$(cat "$SECRET_FILE" 2>/dev/null)
-  "$CURL_BIN" -sS --fail --connect-timeout 2 --max-time "${API_TIMEOUT:-15}" \
+  _resp="$RUNDIR/api-response.$$.out"
+  _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-15}" \
+    -o "$_resp" -w '%{http_code}' \
     -X "$_method" -H "Authorization: Bearer $_sec" \
-    "http://127.0.0.1:${API_PORT}${_path}"
+    "http://127.0.0.1:${API_PORT}${_path}" 2>/dev/null)
+  _rc=$?
+  if [ "$_rc" = 0 ]; then
+    case "$_code" in
+      200|204)
+        if [ -s "$_resp" ]; then sanitize_api_output < "$_resp"; fi
+        rc=0
+        ;;
+      *) rc=1 ;;
+    esac
+  else
+    rc=1
+  fi
+  rm -f "$_resp"
+  return "$rc"
 }
 
 preflight_runtime() {
@@ -829,8 +881,10 @@ start_mihomo() {
     _err=$(tail -n 5 "$RUNDIR/test.out" | tr '\n' ' ')
     set_last_error "$_err"
     log_msg "ERROR: mihomo config test failed for $pid: $(tail -n 2 "$RUNDIR/test.out" | tr '\n' ' ')"
+    rm -f "$RUNDIR/test.out"
     return 1
   fi
+  rm -f "$RUNDIR/test.out"
   : > "$LAST_ERRFILE"
 
   # Legacy logs may predate redaction; clean and rotate before launching.

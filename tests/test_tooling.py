@@ -195,6 +195,23 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("RUNTIME_MARKER", self.read("module/lib.sh"))
         self.assertIn("generated-by-render-config-v1", self.read("scripts/render-config.py"))
 
+    def test_api_gateway_has_no_raw_credential_dumps_and_filters_output(self):
+        lib = self.read("module/lib.sh")
+        gateway = lib[lib.index("mihomo_api_proxy()"):lib.index("preflight_runtime()")]
+        self.assertNotIn("configs) _path", gateway)
+        self.assertNotIn("proxies) _path", gateway)
+        self.assertNotIn("providers) _path", gateway)
+        for op in ("version) _path", "rules) _path", "connections) _path", "refresh)"):
+            self.assertIn(op, gateway)
+        self.assertIn("sanitize_api_output", gateway)
+        self.assertIn('"[REDACTED]"', lib)
+
+    def test_config_readers_are_redacted(self):
+        ctl = self.read("module/ctl.sh")
+        self.assertIn("redact_config_output < \"$f\"", ctl)
+        self.assertIn("redact_stream < \"$PROFILES_DIR/index.json\"", ctl)
+        self.assertIn("redact_config_output < \"$RUNDIR/test.out\"", ctl)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
