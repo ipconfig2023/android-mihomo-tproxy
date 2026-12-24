@@ -109,7 +109,7 @@ python scripts/render-config.py \
 
 > **从 v2.1.0 升级到 v2.1.1：** 新模块只接受带 provenance 标记的渲染产物。请用新版 `render-config.py` 重新生成 `runtime.yaml` 与 `secret` 并同时覆盖手机上的两个文件（可传 `--secret` 沿用旧 secret，或使用新随机值），再 `ctl.sh reload`。旧版无标记的 runtime 会被 preflight 拒绝，这是有意的 fail-closed 行为。
 
-模板中的主选择默认是 `🔰 节点选择 → ♻️ 自动选择`（`url-test`，每 300 秒测 `https://www.gstatic.com/generate_204`）。所有组同时 `use: [ovo, mj]`，节点改名/增删后分组无需改动。实测双订阅共 57 个真实节点（16 + 41），自动选择会在两个机场之间挑选当时最低延迟的存活节点，如香港/日本节点。
+模板中的主选择默认是 `🔰 节点选择 → ♻️ 自动选择`（`url-test`，每 600 秒测 `https://www.gstatic.com/generate_204`，`tolerance: 100`ms 防抖，`lazy: false` 保持主动测速）。provider 自身健康检查同步为每 600 秒；未选用的故障转移组 interval 300 秒、负载均衡组 900 秒，均 `lazy: true`。所有组同时 `use: [ovo, mj]`，节点改名/增删后分组无需改动。实测双订阅共 57 个真实节点（16 + 41），自动选择会在两个机场之间挑选当时最低延迟的存活节点，如香港/日本节点。
 
 > 订阅返回完整的 Clash 配置也能直接作为 provider：mihomo 会读取其中的 `proxies` 列表。实测一个订阅原始 43 条，剔除 2 条提示后剩 41 条；另一个原始 23 条，剔除 7 条后剩 16 条。
 
@@ -214,7 +214,7 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 - 每个 provider `interval: 86400`：每天重新拉取；开机先使用本地缓存启动，后在后台按周期刷新。
 - 节点列表来自各机场的 `proxies`；缓存文件 `profiles/main/workdir/ovo_provider.yaml`、`mj_provider.yaml` 含节点密码，权限 600，不可提交或外传。
 - 手动刷新走 mihomo API `PUT /providers/proxies/<name>`，不断网、不重启内核。某机场临时返回 503 时，该 provider 保留上次缓存节点，其它 provider 不受影响，后续周期继续重试。
-- 主选择是 `♻️ 自动选择`（`url-test`，300 秒间隔）：节点挂掉后下一轮健康检查自动切换，不依赖固定新加坡/香港等地区。
+- 主选择是 `♻️ 自动选择`（`url-test`，600 秒间隔，100ms tolerance 防抖）：节点挂掉后下一轮健康检查自动切换，不依赖固定新加坡/香港等地区；小幅延迟抖动不会频繁切换出口。
 - 订阅新增、删除或重命名节点后无需改配置；组只引用稳定组名并通过 `use` 自动纳入节点。
 - 订阅链接更换（token 重置）时：重新执行第 2、4 步渲染并覆盖 `runtime.yaml`，再 `ctl.sh reload`。
 

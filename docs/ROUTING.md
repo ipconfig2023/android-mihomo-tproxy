@@ -107,7 +107,7 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 - `proxy: DIRECT`：拉订阅本身直连，避免依赖尚未选出的代理节点；
 - `path: ./<name>_provider.yaml`：缓存到 profile 的 workdir；
 - `header.User-Agent: clash.meta/1.19.35`：让机场返回 Clash YAML；
-- `health-check`：每 300 秒测 `https://www.gstatic.com/generate_204`；
+- `health-check`：每 600 秒测 `https://www.gstatic.com/generate_204`（保留 provider 级存活状态；实测关闭它会让 url-test 在启动初期选中未验证节点，因此保持启用并降频到 10 分钟）；
 - `exclude-filter`：剔除「剩余流量 / 到期 / 重置 / 海外用户 / 纯IPV6」等伪节点。
 
 本机实测同时接入两个订阅：一个提供 16 个有效节点，另一个原始 43 条剔除 2 条提示后提供 41 个，共 57 个节点。所有组的 `use` 同时引用两个 provider；节点改名、增删后分组无需修改。
@@ -120,7 +120,7 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 🔰 节点选择 = ♻️ 自动选择
 ```
 
-`♻️ 自动选择` 是 `url-test` 组：每 300 秒用 HTTPS 健康检查测所有 provider 节点，选择延迟最低的存活节点。主选择持久化的是“自动选择组”这个名字，因此：
+`♻️ 自动选择` 是 `url-test` 组：每 600 秒用 HTTPS 健康检查测所有 provider 节点，选择延迟最低的存活节点；`tolerance: 100`ms 避免毫秒级抖动导致频繁换节点，`lazy: false` 保证即使没有新流量也按周期主动测速。未选用的 `🚥 故障转移` interval 300 秒、`🎛 负载均衡` interval 900 秒，均 `lazy: true`，只在被使用时才测速。主选择持久化的是“自动选择组”这个名字，因此：
 
 - 正常时使用最低延迟节点（实测曾在两个机场之间自动落到香港/日本节点）；
 - 某节点失效后，下一轮健康检查自动换到其它存活节点；

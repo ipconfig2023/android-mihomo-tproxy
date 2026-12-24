@@ -84,7 +84,7 @@ proxy-providers:
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
-      interval: 300
+      interval: 600
     exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
 
   mj:
@@ -99,7 +99,7 @@ proxy-providers:
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
-      interval: 300
+      interval: 600
     exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
 
 # Groups reference only stable group names plus provider nodes via "use".
@@ -116,7 +116,9 @@ proxy-groups:
   - name: "♻️ 自动选择"
     type: url-test
     url: https://www.gstatic.com/generate_204
-    interval: 300
+    interval: 600
+    tolerance: 100
+    lazy: false
     use: [ovo, mj]
 
   - name: "🎯 全球直连"
@@ -127,13 +129,15 @@ proxy-groups:
   - name: "🚥 故障转移"
     type: fallback
     url: https://www.gstatic.com/generate_204
-    interval: 120
+    interval: 300
+    lazy: true
     use: [ovo, mj]
 
   - name: "🎛 负载均衡"
     type: load-balance
     url: https://www.gstatic.com/generate_204
-    interval: 600
+    interval: 900
+    lazy: true
     strategy: consistent-hashing
     use: [ovo, mj]
 
