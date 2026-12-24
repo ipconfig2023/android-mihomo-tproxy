@@ -1,5 +1,5 @@
 # mihomo runtime template for root TPROXY on Android.
-# Render it with scripts/render-config.py so the two placeholders below and the
+# Render it with scripts/render-config.py so the placeholders below and the
 # API secret are filled without committing real credentials to git.
 #
 # Device path: /data/adb/tproxy_meta/profiles/main/runtime.yaml (mode 600)
@@ -67,13 +67,15 @@ dns:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
 
-# The provider URL is a secret: it usually embeds the subscription token.
-# Keep the generated runtime file and the cached provider file off git.
+# Each provider URL is a secret: it usually embeds the subscription token.
+# Keep generated runtime files and cached provider files off git.
+# "ovo" is required. "mj" is optional; render-config.py removes it when no
+# second URL is supplied.
 proxy-providers:
   ovo:
     type: http
     url: "__SUBSCRIPTION_URL__"
-    interval: 86400            # refresh nodes once a day
+    interval: 86400            # refresh once a day
     path: ./ovo_provider.yaml  # relative to this profile's workdir
     proxy: DIRECT              # never route the subscription fetch through itself
     header:
@@ -85,71 +87,89 @@ proxy-providers:
       interval: 300
     exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
 
-# Groups only reference stable group names plus provider nodes via "use".
-# This keeps them valid when the airport renames, adds or removes nodes.
+  mj:
+    type: http
+    url: "__SUBSCRIPTION_URL_2__"
+    interval: 86400
+    path: ./mj_provider.yaml
+    proxy: DIRECT
+    header:
+      User-Agent:
+        - "clash.meta/1.19.35"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
+
+# Groups reference only stable group names plus provider nodes via "use".
+# They stay valid when an airport renames, adds or removes nodes.
 proxy-groups:
+  # First entry is the default on a fresh cache. It delegates to the URLTest
+  # group, which picks the lowest-latency healthy node across all providers.
   - name: "🔰 节点选择"
     type: select
     proxies: ["♻️ 自动选择", "🚥 故障转移", "🎯 全球直连", "🎛 负载均衡"]
-    use: [ovo]
+    use: [ovo, mj]
 
+  # Health-checked automatic selection / failover across both pools.
   - name: "♻️ 自动选择"
     type: url-test
     url: https://www.gstatic.com/generate_204
     interval: 300
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "🎯 全球直连"
     type: select
     proxies: [DIRECT]
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "🚥 故障转移"
     type: fallback
     url: https://www.gstatic.com/generate_204
     interval: 120
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "🎛 负载均衡"
     type: load-balance
     url: https://www.gstatic.com/generate_204
     interval: 600
     strategy: consistent-hashing
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "🤖 人工智能"
     type: select
     proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "📲 电报消息"
     type: select
     proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "🎮 游戏平台"
     type: select
     proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "Ⓜ️ 微软服务"
     type: select
     proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "🍎 苹果服务"
     type: select
     proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
-    use: [ovo]
+    use: [ovo, mj]
 
   - name: "🐟 漏网之鱼"
     type: select
     proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
-    use: [ovo]
+    use: [ovo, mj]
 
 # Generic rules. The deployed phone used the larger rule list from its own
-# subscription; this compact set is enough to route CN direct and the rest via
-# the final group. Add your own rules above MATCH as needed.
+# subscription; this compact set routes CN direct and everything else via the
+# final group. Add your own rules above MATCH as needed.
 rules:
   - "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
   - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"

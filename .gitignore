@@ -4,6 +4,13 @@ dist/
 secret
 secret.*
 *.raw
+# Actual per-device app lists reveal installed apps; keep them local.
+whitelist.conf
+blacklist.conf
+state.conf
+providers
+!config/whitelist.conf.example
+!config/state.conf.example
 runtime.yaml
 runtime_*.yaml
 runtime.*.yaml

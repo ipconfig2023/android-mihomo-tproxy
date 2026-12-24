@@ -2,10 +2,14 @@
 """Render config/runtime.example.yaml into private runtime files.
 
 Outputs (inside --out-dir):
-  runtime.yaml  - mihomo config with real provider URL and API secret
+  runtime.yaml  - mihomo config with real provider URL(s) and API secret
   secret        - the same API secret, for /data/adb/tproxy_meta/secret
 
-The subscription URL and secret are never printed. The output directory is
+The first subscription fills the "ovo" provider. An optional second
+subscription fills the "mj" provider; when omitted, the second provider and
+its references are removed so the result stays a valid single-provider config.
+
+The subscription URLs and secret are never printed. The output directory is
 listed in .gitignore; keep it that way.
 """
 from __future__ import annotations
@@ -21,13 +25,31 @@ try:
 except ImportError:
     sys.exit("PyYAML is required: python -m pip install pyyaml")
 
+PLACEHOLDERS = ("your-airport.example", "YOUR_SUBSCRIPTION_TOKEN", "__SUBSCRIPTION_URL")
+
+
+def validate_url(value: str, label: str) -> str:
+    url = value.strip()
+    if not url:
+        sys.exit(f"Missing {label}")
+    if not url.startswith(("https://", "http://")):
+        sys.exit(f"{label} must start with https:// or http://")
+    if any(marker in url for marker in PLACEHOLDERS):
+        sys.exit(f"{label} still looks like a placeholder")
+    return url
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--subscription-url",
         default=os.environ.get("AIRPORT_SUBSCRIPTION_URL", ""),
-        help="airport Clash subscription URL (or env AIRPORT_SUBSCRIPTION_URL)",
+        help="primary airport Clash subscription URL (or env AIRPORT_SUBSCRIPTION_URL)",
+    )
+    ap.add_argument(
+        "--subscription-url-2",
+        default=os.environ.get("AIRPORT_SUBSCRIPTION_URL_2", ""),
+        help="optional second airport Clash subscription URL (or env AIRPORT_SUBSCRIPTION_URL_2)",
     )
     ap.add_argument(
         "--secret",
@@ -41,13 +63,8 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    url = args.subscription_url.strip()
-    if not url:
-        sys.exit("Missing --subscription-url (or AIRPORT_SUBSCRIPTION_URL)")
-    if not url.startswith(("https://", "http://")):
-        sys.exit("Subscription URL must start with https:// or http://")
-    if any(marker in url for marker in ("your-airport.example", "YOUR_SUBSCRIPTION_TOKEN", "__SUBSCRIPTION_URL__")):
-        sys.exit("Subscription URL still looks like a placeholder")
+    url = validate_url(args.subscription_url, "--subscription-url (or AIRPORT_SUBSCRIPTION_URL)")
+    url2 = validate_url(args.subscription_url_2, "--subscription-url-2") if args.subscription_url_2.strip() else ""
 
     api_secret = args.secret.strip() or secrets.token_hex(16)
     if len(api_secret) < 16:
@@ -59,21 +76,37 @@ def main() -> int:
         cfg = yaml.safe_load(fh)
 
     cfg["secret"] = api_secret
-    cfg["proxy-providers"]["ovo"]["url"] = url
+    providers = cfg["proxy-providers"]
+    providers["ovo"]["url"] = url
+    if url2:
+        providers["mj"]["url"] = url2
+        enabled = ["ovo", "mj"]
+    else:
+        providers.pop("mj")
+        for group in cfg["proxy-groups"]:
+            if "use" in group:
+                group["use"] = [name for name in group["use"] if name != "mj"]
+        enabled = ["ovo"]
+
     # Hard checks so a template regression cannot silently point at a proxy
     # group (self-loop) or re-enable the Android VPN interface.
-    prov = cfg["proxy-providers"]["ovo"]
-    if prov.get("proxy") != "DIRECT":
-        sys.exit("provider egress must stay DIRECT")
+    for name, prov in providers.items():
+        if prov.get("proxy") != "DIRECT":
+            sys.exit(f"provider {name} egress must stay DIRECT")
     if cfg.get("tun", {}).get("enable") is not False:
         sys.exit("tun must stay disabled for the no-VPN-slot design")
+    if cfg["proxy-groups"][0].get("proxies", [None])[0] != "♻️ 自动选择":
+        sys.exit("primary selector default must be the automatic group")
+
+    rendered = yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False, default_flow_style=False, width=100000)
+    if "__SUBSCRIPTION_URL" in rendered or "__API_SECRET__" in rendered:
+        sys.exit("unreplaced placeholder remains in rendered config")
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     runtime = out_dir / "runtime.yaml"
     secret_file = out_dir / "secret"
-    with runtime.open("w", encoding="utf-8", newline="\n") as fh:
-        yaml.safe_dump(cfg, fh, allow_unicode=True, sort_keys=False, default_flow_style=False, width=100000)
+    runtime.write_text(rendered, encoding="utf-8", newline="\n")
     secret_file.write_text(api_secret, encoding="utf-8")
     for path in (runtime, secret_file):
         try:
@@ -83,6 +116,7 @@ def main() -> int:
 
     print(f"Wrote {runtime}")
     print(f"Wrote {secret_file}")
+    print(f"Enabled providers: {', '.join(enabled)}")
     print("Both files contain secrets. Do not add them to git or share them.")
     return 0
 

@@ -1,0 +1,31 @@
+# TProxy Meta application whitelist (APP_MODE=whitelist).
+# Only TCP/UDP sockets owned by these packages are marked for TPROXY/DNS
+# hijack. Every other app — including all domestic apps not listed here —
+# bypasses mihomo entirely and uses the real network.
+#
+# One package name per line. Lines starting with # are ignored.
+# Copy this file to an ignored local path (for example build/whitelist.conf),
+# edit it for your own phone, then push it to:
+#   /data/adb/tproxy_meta/whitelist.conf  (mode 600)
+# and run: ctl.sh reload >/dev/null
+
+# Browsers / foreign social / messaging
+com.android.chrome
+com.microsoft.emmx
+org.telegram.messenger
+com.discord
+com.twitter.android
+com.facebook.katana
+com.instagram.android
+
+# Overseas AI apps
+com.openai.chatgpt
+
+# Google services (add every installed com.google.* package you want proxied)
+com.google.android.gms
+com.google.android.gsf
+com.android.vending
+com.google.android.youtube
+
+# Add your own foreign apps below, one package per line, for example:
+# com.example.foreignapp
