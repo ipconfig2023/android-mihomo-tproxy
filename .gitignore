@@ -1,0 +1,36 @@
+# Private runtime material — NEVER commit any of these
+build/
+dist/
+secret
+secret.*
+*.raw
+runtime.yaml
+runtime_*.yaml
+runtime.*.yaml
+!config/runtime.example.yaml
+runtime.pre-provider.yaml
+ovo_url.txt
+*_url.txt
+airport_provider.yaml
+ovo_provider.yaml
+workdir/
+profiles/
+from_phone*/
+from_phone_now/
+sub_test/
+*.gz
+*.log
+
+# Phone / FlClash data dumps
+database.sqlite*
+FlutterSharedPreferences.xml
+*.apk
+*.tar
+
+# Local tooling
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+!.env.example

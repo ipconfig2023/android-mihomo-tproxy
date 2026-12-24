@@ -1,0 +1,6 @@
+id=tproxy_meta
+name=TProxy Meta (Root Transparent Proxy)
+version=2.0.0
+versionCode=200
+author=IGNGserver
+description=Root Mihomo TPROXY transparent proxy daemon without occupying Android VPN slot (coexists with Tailscale & other VPNs). Supports multiple profiles, per-app all/blacklist/whitelist modes, boot state restore, and Wi-Fi SSID auto-sleep.

@@ -1,0 +1,164 @@
+# mihomo runtime template for root TPROXY on Android.
+# Render it with scripts/render-config.py so the two placeholders below and the
+# API secret are filled without committing real credentials to git.
+#
+# Device path: /data/adb/tproxy_meta/profiles/main/runtime.yaml (mode 600)
+
+mode: rule
+tproxy-port: 7893
+mixed-port: 7890
+port: 0
+socks-port: 0
+redir-port: 0
+allow-lan: false
+bind-address: 127.0.0.1
+authentication: []
+ipv6: false
+log-level: warning
+external-controller: 127.0.0.1:19093
+secret: "__API_SECRET__"
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: off
+keep-alive-interval: 15
+keep-alive-idle: 15
+disable-keep-alive: false
+geodata-mode: false
+geo-auto-update: true
+geo-update-interval: 24
+global-ua: mihomo/1.19.35
+hosts: {}
+
+tun:
+  enable: false
+
+profile:
+  store-selected: true
+  store-fake-ip: false
+
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports: [80, "8080-8880"]
+      override-destination: true
+    TLS:
+      ports: [443, 8443, 5228]
+    QUIC:
+      ports: [443, 8443]
+
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: redir-host
+  use-hosts: true
+  respect-rules: true
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  proxy-server-nameserver: [223.5.5.5, 119.29.29.29]
+  direct-nameserver: [223.5.5.5, 119.29.29.29]
+  direct-nameserver-follow-policy: false
+  nameserver-policy:
+    "geosite:cn,private": [223.5.5.5, 119.29.29.29]
+  nameserver:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+
+# The provider URL is a secret: it usually embeds the subscription token.
+# Keep the generated runtime file and the cached provider file off git.
+proxy-providers:
+  ovo:
+    type: http
+    url: "__SUBSCRIPTION_URL__"
+    interval: 86400            # refresh nodes once a day
+    path: ./ovo_provider.yaml  # relative to this profile's workdir
+    proxy: DIRECT              # never route the subscription fetch through itself
+    header:
+      User-Agent:
+        - "clash.meta/1.19.35"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
+
+# Groups only reference stable group names plus provider nodes via "use".
+# This keeps them valid when the airport renames, adds or removes nodes.
+proxy-groups:
+  - name: "🔰 节点选择"
+    type: select
+    proxies: ["♻️ 自动选择", "🚥 故障转移", "🎯 全球直连", "🎛 负载均衡"]
+    use: [ovo]
+
+  - name: "♻️ 自动选择"
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    use: [ovo]
+
+  - name: "🎯 全球直连"
+    type: select
+    proxies: [DIRECT]
+    use: [ovo]
+
+  - name: "🚥 故障转移"
+    type: fallback
+    url: https://www.gstatic.com/generate_204
+    interval: 120
+    use: [ovo]
+
+  - name: "🎛 负载均衡"
+    type: load-balance
+    url: https://www.gstatic.com/generate_204
+    interval: 600
+    strategy: consistent-hashing
+    use: [ovo]
+
+  - name: "🤖 人工智能"
+    type: select
+    proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
+    use: [ovo]
+
+  - name: "📲 电报消息"
+    type: select
+    proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
+    use: [ovo]
+
+  - name: "🎮 游戏平台"
+    type: select
+    proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
+    use: [ovo]
+
+  - name: "Ⓜ️ 微软服务"
+    type: select
+    proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
+    use: [ovo]
+
+  - name: "🍎 苹果服务"
+    type: select
+    proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
+    use: [ovo]
+
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
+    use: [ovo]
+
+# Generic rules. The deployed phone used the larger rule list from its own
+# subscription; this compact set is enough to route CN direct and the rest via
+# the final group. Add your own rules above MATCH as needed.
+rules:
+  - "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
+  - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
+  - "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
+  - "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
+  - "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"
+  - "DOMAIN-SUFFIX,local,DIRECT"
+  - "DOMAIN-SUFFIX,lan,DIRECT"
+  - "GEOSITE,private,DIRECT"
+  - "GEOSITE,cn,DIRECT"
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,🐟 漏网之鱼"
