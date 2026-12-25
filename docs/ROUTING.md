@@ -120,26 +120,33 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 🔰 节点选择 = ♻️ 自动选择
 ```
 
-`♻️ 自动选择` 是 `url-test` 组：每 600 秒用 HTTPS 健康检查测所有 provider 节点，选择延迟最低的存活节点；`tolerance: 100`ms 避免毫秒级抖动导致频繁换节点，`lazy: false` 保证即使没有新流量也按周期主动测速。未选用的 `🚥 故障转移` interval 300 秒、`🎛 负载均衡` interval 900 秒，均 `lazy: true`，只在被使用时才测速。主选择持久化的是“自动选择组”这个名字，因此：
+`♻️ 自动选择` 是 `url-test` 组：每 600 秒访问 `https://www.google.com/generate_204`，在两份 provider 的受过滤节点中选择延迟最低的存活节点；`tolerance: 100`ms 避免毫秒级抖动导致频繁换节点，`lazy: false` 保证即使没有新流量也按周期主动测速。过滤正则为：
 
-- 正常时使用最低延迟节点（实测曾在两个机场之间自动落到香港/日本节点）；
+```text
+^(新加坡1X-Reality|日本1X-Reality|台湾1X-Reality|香港WAP-优化|香港-优化|美国LA-优化-GPT|英国-优化-GPT|日本-优化)$
+```
+
+只保留这 8 个 TCP 节点（OVO Vless + MJ Vmess）的原因：真机重载后 Hysteria2/QUIC 节点出现 `alive=true delay=73ms` 但活动连接只有上行、下行一直为 0，`curl -x 127.0.0.1:7890` 访问 gstatic/ChatGPT 超时；过滤掉 HY2 后，`新加坡1X-Reality` 实测 Google 204、YouTube/api.ipify/Cloudflare 200；自动组随后正常选回该节点。未选用的 `🚥 故障转移` interval 300 秒、`🎛 负载均衡` interval 900 秒，均 `lazy: true`，只在被使用时才测速。主选择持久化的是“自动选择组”这个名字，因此：
+
+- 正常时在过滤后的稳定节点中选择最低延迟节点；
 - 某节点失效后，下一轮健康检查自动换到其它存活节点；
-- 订阅每天更新后，新节点自动进入测速池；
 - 某个机场整体不可用时，另一机场节点仍在池内。
 
-自动选择成员的判定不依赖某个固定地区；如果需要指定地区，可把 `🔰 节点选择` 切换为具体节点，但会失去自动故障切换。
+新订阅节点名称若不在正则内不会自动加入，需要确认协议可靠性后更新 filter。provider 自身 `health-check` 仍使用 gstatic，只用于 UI/状态参考，不决定主自动组的过滤池。
 
 ### ChatGPT / OpenAI 为什么要绕过香港节点
 
 OpenAI 不支持香港地区，访问 `chatgpt.com`、`api.openai.com` 等域名时可能直接返回地区不可用或拒绝服务。主自动组按延迟选择，而香港节点往往最快，因此不能让 `🤖 人工智能` 继续继承 `🔰 节点选择`。
 
-模板将 `🤖 人工智能` 设为独立的 `url-test` 组（600 秒、100ms tolerance、`lazy: false`），仍从两个 provider 取节点，但用 `filter` 只纳入受支持地区：
+模板将 `🤖 人工智能` 设为独立的 `select` 组，只从 OVO provider 取名称完全匹配 `^新加坡1X-Reality$` 的一个节点：
 
 ```text
-新加坡|日本|台湾|美国|US|UK|英国|德国|DE|荷兰|NL|加拿大|CA|法国|FR|韩国|KR|SG|JP|TW|印尼|马来西亚
+type: select
+use: [ovo]
+filter: "^新加坡1X-Reality$"
 ```
 
-香港/HK 节点不会进入该组；主组照常可以选择香港，而 ChatGPT 规则流量会落到新加坡/日本/美国等节点。修改节点命名或加入新机场时，需确认名称能匹配该正则。若所选地区节点仍被 OpenAI 风控，可在 API `/proxies/🤖 人工智能` 临时指定其它受支持节点，或把 `type` 改回 `select` 手工固定，但这会失去 AI 组的自动故障切换。
+该组不包含香港或 HY2，且只有一个候选项，因此 `🤖 人工智能` 稳定指向新加坡节点，不受主组测速/切换影响。真机实测（通过 mihomo 混合端口）：`https://chatgpt.com/` HTTP 200，`https://api.openai.com/v1/models` HTTP 401（未认证时的正常 API 响应，证明请求已抵达 OpenAI，而不是地区拒绝）。若该节点改名或下线，需修改 filter 或切到其它受支持节点，并在真机重新验证。
 
 ### 控制器 UI 的三种模式
 
@@ -150,6 +157,8 @@ OpenAI 不支持香港地区，访问 `chatgpt.com`、`api.openai.com` 等域名
 | 全局代理 | `ENABLED=1`, `APP_MODE=all`, `PROXY_MODE=global` | 所有普通 App 进入 mihomo 的 global 模式；启动时先将内置 `GLOBAL` 选择器绑定到 `🔰 节点选择`（其指向自动选择组），避免 global 模式落到未预期的任意节点 |
 
 白名单由 UI 直接写入 `whitelist.conf`，调用 `ctl.sh ui-set-whitelist` 后立即重算规则；`ctl.sh ui-status` 为界面提供不含 Secret、无需 PackageManager 扫描的快速状态。所有模式操作仍经过 `op.lock` 与原有 reconcile/回滚逻辑。
+
+控制器自身的网络流量必须绕过 TPROXY，否则全局模式下会把控制请求再次送进代理。`APP_PKGS` 默认为 `dev.tproxy.controller io.github.igngserver.tproxymeta`（可用 `TPROXY_APP_PKGS` 覆盖），`resolve_app_uids()` 逐个包查询 UID、忽略未安装包并去重；`OWN_UIDS` 参与规则哈希，并在 IPv4 mangle、DNS nat 重定向、IPv6 filter 三张表里逐个加入 `-m owner --uid-owner UID -j RETURN`。新控制器 UID 与旧上游包 UID 都受豁免，包名变更后新增或删除列表项会改变规则哈希并触发规则重装。
 
 ### 手动刷新订阅
 
@@ -174,9 +183,10 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 ## 状态、密钥与日志
 
 - `ctl.sh status` 的 JSON 不再包含 `secret` 字段；只报告 `apiSecretConfigured` 布尔值、端口、模式、接口、IPv6/热点策略等。状态文本用完整 JSON 字符串转义（反斜杠、引号、CR、LF、TAB 及控制字符），恶意 SSID/错误文本不会破坏 JSON。
-- `ctl.sh` 不再提供返回 API secret 的命令。控制器 App 统一调用受限的 `ctl.sh api <operation>`：仅支持 `version`、`rules`、`connections`（GET）、`close-connections`（DELETE）以及 `refresh <provider>`（PUT）。`/configs`、`/proxies`、`/providers` 原始响应（可能包含 secret、订阅 URL、UUID、密码）已从网关移除。操作名与 provider 名走白名单校验，不接受调用者提供的任意 URL、HTTP 方法、请求头或请求体；认证头只存在于 ctl 内部的 curl 参数中。每个成功响应先写入私有临时文件，再经 `sanitize_api_output` 做字段级过滤（`secret/password/passwd/pwd/token/access_token/refresh_token/uuid/private-key/psk/auth-str/authorization/url` 等替换为 `[REDACTED]`，随后再由 `redact_stream` 去除 URL query、Bearer 与本地 Secret 字面量）才写 stdout。
-- `read-profile`、`read-cmfa`、`get-profiles`、`test-config` 和 `logs` 不再直接 `cat` 原始配置/日志：YAML/JSON 配置经过 `redact_config_output` 处理块式与 flow-style 的密码、UUID、token、secret、URL 字段，再经 `redact_stream`；正常状态、日志、`action.sh` 都不会打印 Secret。
-- `module/redact.awk` 在日志落盘前把 URL 查询串整体替换为 `https://[REDACTED_URL]`、清理 `token/access_token/password/...=` 参数、Bearer/Basic 凭证和本地 API secret 字面值。Secret 通过 `index()` 做字面量替换，不作为正则表达式执行；渲染器和设备端校验也把 Secret 限制为 32 位十六进制，形成双重防护。mihomo 的 stdout/stderr 经 FIFO 交给独立的 awk 脱敏进程；daemon.log、last_error、`ctl logs` 也走同一脱敏规则。旧日志在下次启动时先清洗再轮转。
+- `ctl.sh` 不提供返回 API secret 的命令。受限 `ctl.sh api` 只支持 `version`、`close-connections`（DELETE，无 body）、`refresh <provider>`（PUT，无 body）。`version` 由 AWK 提取版本串并校验字符集/长度后重新生成只含 `version`、`meta` 的对象；其它成功响应无论 body 内容都丢弃。`rules/connections/configs/proxies/providers` 均拒绝且不触发 curl。响应不是过滤原始 JSON，而是字段白名单重建，因此 `client-id/client-secret` 等自定义字段或 `vless://` URI 没有输出机会。
+- 所有 loopback API 认证由 `mihomo_curl_auth_config()` 写入 mode 600 的私有 `curl --config` 文件，curl argv 只有 `--config <path>`，不包含 Bearer Secret；`mihomo_api_request`、`mihomo_api_proxy` 返回前删除 config，`refresh_sub.sh` 用 `trap` 在退出/中断时删除。
+- `read-profile`、`read-cmfa` 只返回 `{profile,kind|uuid,bytes,sha256}` 元数据，绝不返回原始 YAML；`get-profiles` 只枚举校验后的 profile 目录 ID；`test-config` 只返回 `{"ok":bool,"exitCode":n}`，不转述 mihomo 错误文本。`commit-profile` 校验失败只给出通用错误，不打印原始配置或内核 stderr。`redact_config_output` 已删除，结构化输出不再依赖字段黑名单。
+- `module/redact.awk` 仅承担自由文本日志的纵深脱敏：URL query 整体替换、Bearer/Basic 凭证、本地 API secret 字面值；新增整段清除 `vless://`、`vmess://`、`ss://`、`ssr://`、`trojan://`、`socks5://`、`hysteria2://`、`hy2://`、`tuic://`、`anytls://`、`wireguard://`/`wg://` 及任意带 userinfo 的 URI，并清除 JSON/YAML/query 形式的 `client-id/client-secret/private-key/pre-shared-key/auth-str/obfs-password/access-key/secret-key/api-key/session-token/credential/cookie` 等厂商认证字段。Secret 通过 `index()` 字面量替换。mihomo 的 stdout/stderr 经 FIFO 交给独立 awk 进程；daemon.log、last_error、`ctl logs` 共用该规则，旧日志下次启动先清洗。
 - 日志器是外部进程启动并显式关闭锁 fd，防止后台 shell 函数继承 `op.lock`/`daemon.lock` 导致 ctl/卸载卡死。启动 mihomo 前先等待 redactor 健康检查通过（进程存活且 `/proc/PID/cmdline` 含本模块的 `redact.awk` 路径并经过短暂稳定期）；redactor 启动失败时立即中止，避免 mihomo 阻塞在 FIFO 打开上。mihomo 监听端口就绪后还会再次确认 redactor 存活，若期间退出则回滚启动。停止时同样先校验 cmdline 归属，绝不根据 PID 文件里的裸数字 kill 可能复用的无关 PID。PID 归属检查先读取 `/proc/PID/stat`，僵尸/死亡状态直接拒绝，避免在部分 Android 内核上读取僵尸 cmdline 阻塞（真机回归曾触发并已修复）。
 
 ## 启动、回滚与卸载

@@ -379,7 +379,13 @@ public class MainActivity extends Activity {
             List<AppItem> loaded = loadInstalledApps(whitelist);
             main.post(() -> {
                 baselineWhitelist.clear();
-                baselineWhitelist.addAll(whitelist);
+                // Compare only installed packages shown in the editor. The
+                // on-disk whitelist may retain entries for temporarily
+                // uninstalled apps; they must not make a freshly loaded UI
+                // look like it has unsaved edits.
+                for (AppItem loadedItem : loaded) {
+                    if (whitelist.contains(loadedItem.packageName)) baselineWhitelist.add(loadedItem.packageName);
+                }
                 allApps.clear();
                 allApps.addAll(loaded);
                 appsLoaded = true;
@@ -490,9 +496,15 @@ public class MainActivity extends Activity {
             main.post(() -> {
                 setBusy(false);
                 if (j != null) applyStatus(j);
-                if (r.code == 0 && j != null && "active".equals(j.optString("runtimeState", ""))) {
-                    String msg = "off".equals(mode) ? "代理已关闭" : ("whitelist".equals(mode) ? "分应用代理已开启" : "全局代理已开启");
-                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                boolean applied = r.code == 0 && j != null && ModeResult.isApplied(
+                        mode,
+                        j.optString("mode", ""),
+                        j.optBoolean("enabled", false),
+                        j.optBoolean("mihomoRunning", false),
+                        j.optString("runtimeState", ""),
+                        j.optBoolean("rulesIntact", false));
+                if (applied) {
+                    Toast.makeText(this, ModeResult.successMessage(mode), Toast.LENGTH_SHORT).show();
                 } else {
                     String msg = r.output == null ? "" : r.output.trim();
                     if (msg.length() > 180) msg = msg.substring(0, 180) + "…";

@@ -111,7 +111,7 @@ python scripts/render-config.py \
 
 > **从 v2.1.0 升级到 v2.1.1：** 新模块只接受带 provenance 标记的渲染产物。请用新版 `render-config.py` 重新生成 `runtime.yaml` 与 `secret` 并同时覆盖手机上的两个文件（可传 `--secret` 沿用旧 secret，或使用新随机值），再 `ctl.sh reload`。旧版无标记的 runtime 会被 preflight 拒绝，这是有意的 fail-closed 行为。
 
-模板中的主选择默认是 `🔰 节点选择 → ♻️ 自动选择`（`url-test`，每 600 秒测 `https://www.gstatic.com/generate_204`，`tolerance: 100`ms 防抖，`lazy: false` 保持主动测速）。provider 自身健康检查同步为每 600 秒；未选用的故障转移组 interval 300 秒、负载均衡组 900 秒，均 `lazy: true`。所有组同时 `use: [ovo, mj]`，节点改名/增删后分组无需改动。实测双订阅共 57 个真实节点（16 + 41），自动选择会在两个机场之间挑选当时最低延迟的存活节点，如香港/日本节点。
+模板中的主选择默认是 `🔰 节点选择 → ♻️ 自动选择`（`url-test`，每 600 秒测 `https://www.google.com/generate_204`，`tolerance: 100`ms 防抖，`lazy: false` 保持主动测速）。实测本机网络上 Hysteria2/QUIC 节点会出现“缓存健康检查通过但连接无下行”的情况，因此自动组用 `filter` 只保留两份 provider 中已验证可用的 TCP 节点（新加坡/日本/台湾/美国/香港等共 8 个）；provider 自身健康检查仍每 600 秒；未选用的故障转移组 interval 300 秒、负载均衡组 900 秒，均 `lazy: true`。订阅共 57 个真实节点，自动组在其中受过滤的子集里选择最低延迟存活节点。
 
 > 订阅返回完整的 Clash 配置也能直接作为 provider：mihomo 会读取其中的 `proxies` 列表。实测一个订阅原始 43 条，剔除 2 条提示后剩 41 条；另一个原始 23 条，剔除 7 条后剩 16 条。
 
@@ -213,7 +213,7 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 
 ### Android 控制器 UI
 
-`dist/TProxyController-v1.0.0.apk` 是原生控制台（包名 `dev.tproxy.controller`，minSdk 26，targetSdk 35，约 24 KB，本地 debug 证书签名，仅侧载）。界面为深色卡片式单屏：
+`dist/TProxyController-v1.1.0.apk` 是原生控制台（包名 `dev.tproxy.controller`，versionCode 2 / versionName 1.1.0，minSdk 26，targetSdk 35，约 24 KB，使用独立 release keystore 签名，仅侧载）。发布证书 SHA-256 指纹：`5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2`。界面为深色卡片式单屏：
 
 ```text
 ┌────────────────────────────────────────────┐
@@ -243,6 +243,8 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 - **全局代理**：`ctl.sh mode global`，`ENABLED=1 + APP_MODE=all + PROXY_MODE=global`；先通过本机认证 API 把内置 `GLOBAL` 组绑定到 `🔰 节点选择 → ♻️ 自动选择`，再切换 global 模式，因此所有普通应用都走当前选中的代理出口。mihomo 自身、VPN App 等既有豁免仍保留。
 - **白名单直接编辑**：后台用 PackageManager 读取已安装应用（含系统 App），显示图标、名称、包名并支持搜索和「仅看已选」；勾选/取消只改本地待保存状态，点击「保存并应用」才通过 stdin 写入 `ctl.sh ui-set-whitelist`，避免每点一次都重装规则。保存后立即重新计算 UID 规则；在全局/关闭模式下保存只更新白名单，不改变当前模式。
 - **快速状态**：`ctl.sh ui-status` 只读 state.conf/PID/文件计数，不调用 `cmd package list/query-services`，UI 打开和切换后的状态读取不等同于慢速完整 `status`。所有返回值不含 API Secret。
+- **模式结果判定**：独立的 `ModeResult.isApplied()` 按目标模式校验最终状态；关闭代理成功条件是 `mode=off && enabled=false && mihomoRunning=false && runtimeState=stopped`，不会再拿 `runtimeState=="active"` 误判为失败。
+- **自身 UID 豁免**：`APP_PKGS` 同时包含新控制器 `dev.tproxy.controller` 与旧上游包 `io.github.igngserver.tproxymeta`；解析后合并去重为 `OWN_UIDS`，在 IPv4 mangle、DNS nat 重定向和 IPv6 filter 三处逐 UID 加入 RETURN，避免控制器在全局/白名单模式下被代理。
 - **权限**：App 只调用 `su -c sh /data/adb/modules/tproxy_meta/ctl.sh …`，不读取/保存 mihomo Secret，不直接访问订阅 URL。首次使用由 Magisk/KernelSU 弹出 Root 授权；`QUERY_ALL_PACKAGES` 仅用于在白名单编辑器显示全部已安装应用。
 
 构建（需要 JDK 17+、Android SDK Platform 35、Build-Tools 35.0.1；本仓库不提交本机 `local.properties`）：
@@ -253,7 +255,7 @@ cd controller-app
 # 输出 app/build/outputs/apk/release/app-release.apk
 ```
 
-当前 APK 位于仓库 Releases 的 `v1.0.0-controller` 资产中，也可在本地 `dist/TProxyController-v1.0.0.apk` 找到（`dist/` 被 git 忽略）。
+当前 APK 位于仓库 Releases 的 `v2.2.1` 资产中，也可在本地 `dist/TProxyController-v1.1.0.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
 
 ### 订阅更新与节点失效
 
@@ -261,7 +263,7 @@ cd controller-app
 - 节点列表来自各机场的 `proxies`；缓存文件 `profiles/main/workdir/ovo_provider.yaml`、`mj_provider.yaml` 含节点密码，权限 600，不可提交或外传。
 - 手动刷新走 mihomo API `PUT /providers/proxies/<name>`，不断网、不重启内核。某机场临时返回 503 时，该 provider 保留上次缓存节点，其它 provider 不受影响，后续周期继续重试。
 - 主选择是 `♻️ 自动选择`（`url-test`，600 秒间隔，100ms tolerance 防抖）：节点挂掉后下一轮健康检查自动切换，不依赖固定新加坡/香港等地区；小幅延迟抖动不会频繁切换出口。
-- **ChatGPT / OpenAI** 走 `🤖 人工智能` 专用 `url-test` 组：只从节点名包含 `新加坡|日本|台湾|美国|US|英国|德国|荷兰|加拿大|法国|韩国|SG|JP|TW|印尼|马来西亚` 等受支持地区的 provider 节点中选择，自动排除香港/HK 节点。OpenAI 不支持香港地区；即使主自动选择选中了延迟更低的香港节点，`chatgpt.com/openai.com` 规则仍会走 `🤖 人工智能` 的受支持地区节点。若你的机场使用其它命名，请同步修改模板中的 `filter`。
+- **ChatGPT / OpenAI** 走 `🤖 人工智能` 专用 `select` 组：`use: [ovo]` + `filter: "^新加坡1X-Reality$"`，固定到已验证的新加坡 Vless 节点。OpenAI 不支持香港，而主自动组曾选中不稳定的 HY2；独立固定到新加坡后真机验证 `chatgpt.com` 返回 HTTP 200、`api.openai.com` 未带令牌返回 HTTP 401（说明已到达 OpenAI API，不是地区拒绝）。该组只有一个候选节点，不含香港/HY2；若机场改名或节点下线，需要改模板中的 filter 或手动选择其它受支持节点。
 - 订阅新增、删除或重命名节点后无需改配置；组只引用稳定组名并通过 `use` 自动纳入节点。
 - 订阅链接更换（token 重置）时：重新执行第 2、4 步渲染并覆盖 `runtime.yaml`，再 `ctl.sh reload`。
 
@@ -271,7 +273,8 @@ cd controller-app
 - 下列文件/目录绝不进 git：`build/`、`runtime*.yaml`、`secret`、`*_provider.yaml`、`*_url.txt`、实际 `whitelist.conf`/`blacklist.conf`/`state.conf`、从手机拉取的 `config.yaml` / `profiles/` / `database.sqlite*` / `FlutterSharedPreferences.xml`。`.gitignore` 已覆盖这些名称。
 - `.gitignore` 只是防误提交，不是加密。推送前仍应运行密钥扫描（如 `gitleaks detect`）并检查 `git diff --cached`。
 - 若订阅 token 曾出现在截图、日志、公开仓库或聊天记录中，去机场面板重置订阅 token，然后重新渲染部署。
-- `render-config.py` 生成的 API secret 只用于本机 `127.0.0.1:19093` 控制接口。`ctl.sh status` 的 JSON **不包含 secret**（只有 `apiSecretConfigured` 布尔值）；控制器 App 通过受限的 `ctl.sh api <operation>` 网关访问代理内核，由 ctl 在内部附加认证头。网关只允许 `version|rules|connections|close-connections|refresh <provider>`，不提供 `/configs`、`/proxies`、`/providers` 原始透传；成功响应先写入私有临时文件，再经 `sanitize_api_output` 过滤字段后输出，`secret/password/uuid/token/url` 等字段会被替换为 `[REDACTED]`。`read-profile`、`read-cmfa`、`get-profiles`、`test-config` 输出也统一脱敏，不返回原始 YAML 凭据。
+- `render-config.py` 生成的 API secret 只用于本机 `127.0.0.1:19093` 控制接口。`ctl.sh status` 的 JSON **不包含 secret**（只有 `apiSecretConfigured` 布尔值）。受限 `ctl.sh api` 只保留 `version`（重新投影为 `{"version":语义版本,"meta":bool}` 两个白名单字段）、`close-connections`（无 body）和 `refresh <provider>`（无 body）；`rules/connections/configs/proxies/providers` 原始透传全部移除。返回值不是对原始 JSON 做黑名单替换，而是严格字段白名单或完全丢弃 body，因此自定义认证字段和 `vless://` 等 URI 也没有输出面。所有经 loopback curl 的认证都写入 600 权限的临时 `--config` 文件，argv 中只有配置路径，调用后立即删除；`refresh_sub.sh` 同样使用临时 config 和 trap 清理。
+- `read-profile`、`read-cmfa` 只返回 `{profile/kind|uuid, bytes, sha256}` 元数据，不再输出任何 YAML 内容；`get-profiles` 只枚举校验过的 profile 目录 ID；`test-config` 只返回 `{"ok":bool,"exitCode":n}`，mihomo 的原始错误文本不会回显。`redact_config_output` 已移除，结构化输出不依赖正则黑名单。自由文本日志仍由 `redact.awk` 脱敏，并新增整段清除 `vless/vmess/ss/ssr/trojan/socks/hysteria/hy2/tuic/anytls/wireguard` URI、任意带 userinfo 的 URI，以及 `client-id/client-secret/private-key/api-key/cookie/...` 等自定义认证字段。
 - 实际应用白名单能反映安装了哪些 App；本仓库的 `config/whitelist.conf.example` 只是通用示例。
 - 本方案解决“系统 VPN 标记 / tun 网卡 / DNS 特征”这类检测；root 本身是另一类检测面，需要 Shamiko、Zygisk 隐藏、Hide My Applist 等独立配置，本仓库不涉及。
 - 不要同时启动 FlClash 等基于 `VpnService` 的客户端；一旦它建立 VPN，系统会重新出现 VPN 网络与状态栏图标。
@@ -289,11 +292,11 @@ cd controller-app
 7. **IPv6/热点边界明确**：IPv4-only 拦截；白名单 App 的外部 IPv6 被 `ip6tables REJECT` 强制回落 IPv4，非白名单 IPv6 不变；不做 IPv6 代理；热点客户端流量不代理，状态 JSON 与文档明确标注。
 8. **启动/回滚/日志加固**：preflight 检查工具、`redact.awk`、状态、语义配置和 TPROXY 支持；任何启动/模式应用/规则失败都撤销半成品规则、停止进程并恢复 DNS；日志经外部 `redact.awk` 进程脱敏，API secret 用 `index()` 字面量替换而非正则；启动前等待 redactor 存活/归属健康检查，启动后再次确认，避免 FIFO 无 reader 阻塞；停止 redactor 前校验 `/proc/PID/cmdline` 归属，防止 PID 复用误杀；关闭继承锁 fd 防止 ctl 卡死。
 9. **工具链与测试**：`build_module.py` 对任何 mihomo 版本都要求 SHA-256（仅内置 v1.19.35，其他版本必须 `--sha256`）；`render-config.py` 默认 HTTPS-only；`refresh_sub.sh` 校验 provider 标识并加连接/总超时与重试；新增 host 测试与 Python 测试。
-10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；分组只用稳定组名 + `use`；主选择默认指向 `♻️ 自动选择` 实现跨机场自动故障切换；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
+10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；分组只用稳定组名 + `use`；主选择默认指向 `♻️ 自动选择`，在过滤后的 8 个稳定 TCP 节点中自动选择；`🤖 人工智能` 单独固定到新加坡节点解决 ChatGPT 地区限制；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
 
 ## 测试
 
-Python 工具链测试（需要 PyYAML）：
+Python 工具链测试（需要 PyYAML；JDK 可用时还会编译并运行控制器 `ModeResult` 的 15 条 JVM 回归断言，当前共 23 项）：
 
 ```bash
 python -m unittest discover -s tests -p 'test_*.py' -v
@@ -305,7 +308,7 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 bash tests/host/run.sh
 ```
 
-覆盖：语义校验（tun/端口/DNS/监听地址/secret 错误）、UID 获取优先级与回退、Private DNS 备份/恢复/null 原值/写入失败回滚、白名单 IPv4/DNS 转发与 IPv6 REJECT 规则、状态 JSON 无 secret 与恶意 SSID 转义、日志脱敏、PROXY_MODE 热切换与失败回滚、runtime.yaml 保持不变、重载、代理进程 SIGKILL 后 watchdog 恢复、stop 恢复设置、TERM trap 清理、uninstall 清理、启动/模式/规则失败回滚、refresh 脚本参数校验/超时/重试。真机专项的 IPv4/IPv6 连通性与 DNS 实际解析可在设备上按 [docs/ROUTING.md](docs/ROUTING.md) 的验证命令复核。
+覆盖：语义校验（tun/端口/DNS/监听地址/secret 错误）、UID 获取优先级与回退、新控制器与旧上游包 UID 合并并按 IPv4 mangle/DNS nat/IPv6 filter 三处豁免、Private DNS 备份/恢复/null 原值/写入失败回滚、白名单 IPv4/DNS 转发与 IPv6 REJECT 规则、状态 JSON 无 secret 与恶意 SSID 转义、日志脱敏（含 vless/vmess/ss/trojan/socks URI 与 client-id/client-secret/api-key 自定义字段）、严格 API 字段投影、curl 认证 config 600 权限与 argv 无 Secret、临时文件清理、配置读取仅元数据、test-config 成功/失败不回显原始错误、PROXY_MODE 热切换与失败回滚、runtime.yaml 保持不变、重载、代理进程 SIGKILL 后 watchdog 恢复、stop 恢复设置、TERM trap 清理、uninstall 清理、启动/模式/规则失败回滚、refresh 私有认证配置/参数校验/超时/重试、UI 后端 off/global/whitelist 与白名单 stdin 保存。另有 `ModeResultTest` 覆盖关闭代理成功后不应误报失败、whitelist/global 成功/失败边界。真机专项可在设备重连后按 [docs/ROUTING.md](docs/ROUTING.md) 复核。
 
 ## 许可
 

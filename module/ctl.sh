@@ -368,11 +368,19 @@ case "$cmd" in
     exit $rc
     ;;
   get-profiles)
-    if [ -f "$PROFILES_DIR/index.json" ]; then
-      redact_stream < "$PROFILES_DIR/index.json"
-    else
-      echo "[]"
-    fi
+    # Do not return index.json: older/newer indexes may contain provider URLs,
+    # tokens or arbitrary custom fields. Enumerating validated directory IDs
+    # gives callers only the allowlisted profile identifiers.
+    printf '['
+    _first=1
+    for _d in "$PROFILES_DIR"/*; do
+      [ -d "$_d" ] || continue
+      _pid=${_d##*/}
+      valid_id "$_pid" || continue
+      if [ "$_first" = 1 ]; then _first=0; else printf ','; fi
+      printf '"%s"' "$_pid"
+    done
+    printf ']\n'
     ;;
   save-profiles)
     tmp="$PROFILES_DIR/index.json.tmp.$$"
@@ -400,7 +408,7 @@ case "$cmd" in
     fi
     ensure_profile_workdir "$pid"
     if ! "$BIN" -t -d "$dest/workdir" -f "$stage/runtime.yaml" > "$RUNDIR/test.out" 2>&1; then
-      redact_stream < "$RUNDIR/test.out" >&2
+      echo "mihomo rejected the staged runtime config" >&2
       rm -f "$RUNDIR/test.out"
       lock_release
       exit 1
@@ -448,7 +456,11 @@ case "$cmd" in
     kind="${2:-raw}"
     case "$kind" in raw|runtime) ;; *) exit 2;; esac
     f="$PROFILES_DIR/$pid/${kind}.yaml"
-    [ -f "$f" ] && redact_config_output < "$f" || exit 1
+    [ -f "$f" ] || exit 1
+    bytes=$(wc -c < "$f" | tr -d ' ')
+    digest=$(sha256sum "$f" 2>/dev/null | awk '{print $1}')
+    case "$digest" in *[!0-9a-f]*|'') digest="" ;; esac
+    printf '{"profile":"%s","kind":"%s","bytes":%d,"sha256":"%s"}\n' "$pid" "$kind" "$bytes" "$digest"
     ;;
   delete-profile)
     pid="$1"
@@ -475,8 +487,12 @@ case "$cmd" in
     ensure_profile_workdir "$pid"
     "$BIN" -t -d "$PROFILES_DIR/$pid/workdir" -f "$PROFILES_DIR/$pid/runtime.yaml" > "$RUNDIR/test.out" 2>&1
     rc=$?
-    redact_config_output < "$RUNDIR/test.out"
     rm -f "$RUNDIR/test.out"
+    if [ "$rc" = 0 ]; then
+      printf '{"ok":true,"exitCode":0}\n'
+    else
+      printf '{"ok":false,"exitCode":%d}\n' "$rc"
+    fi
     exit "$rc"
     ;;
   get-packages)
@@ -522,11 +538,13 @@ case "$cmd" in
     ;;
   read-cmfa)
     uuid="$1"
-    case "$uuid" in
-      */*|*..*) exit 2 ;;
-    esac
+    valid_id "$uuid" || exit 2
     f="$CMFA_DIR/$uuid/config.yaml"
-    [ -f "$f" ] && redact_config_output < "$f" || exit 1
+    [ -f "$f" ] || exit 1
+    bytes=$(wc -c < "$f" | tr -d ' ')
+    digest=$(sha256sum "$f" 2>/dev/null | awk '{print $1}')
+    case "$digest" in *[!0-9a-f]*|'') digest="" ;; esac
+    printf '{"uuid":"%s","bytes":%d,"sha256":"%s"}\n' "$uuid" "$bytes" "$digest"
     ;;
   *)
     echo "Usage: ctl.sh {status|ui-status|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2

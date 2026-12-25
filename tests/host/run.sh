@@ -96,6 +96,8 @@ package:org.telegram.messenger uid:10243
 package:com.google.android.gms uid:10172,1010172
 package:com.android.vending uid:10200
 package:com.follow.clash uid:10205
+package:dev.tproxy.controller uid:10400
+package:io.github.igngserver.tproxymeta uid:10401
 EOF
 cat > "$ROOT/packages.fallback" <<'EOF'
 com.android.chrome 10307 0 /data/user/0/com.android.chrome
@@ -163,11 +165,15 @@ uids=$(/bin/sh -c '. "$1/lib.sh"; read_pkg_uids "$2"' sh "$MOD" "$ROOT/uids.conf
 assert_eq "$uids" "10307 10266 10243 10172" "cmd -U UID ordering/primary UID"
 gms=$(/bin/sh -c '. "$1/lib.sh"; resolve_uid com.google.android.gms' sh "$MOD")
 assert_eq "$gms" "10172" "multi-user UID suffix must not leak into iptables"
+app_uids=$(/bin/sh -c '. "$1/lib.sh"; resolve_app_uids' sh "$MOD")
+assert_eq "$app_uids" "10400 10401" "both new and legacy controller UIDs resolved"
+custom_app_uids=$(TPROXY_APP_PKGS="dev.tproxy.controller com.example.missing io.github.igngserver.tproxymeta" /bin/sh -c '. "$1/lib.sh"; resolve_app_uids' sh "$MOD")
+assert_eq "$custom_app_uids" "10400 10401" "package list override skips missing packages and merges UIDs"
 fb=$(PATH=/usr/bin:/bin /bin/sh -c '. "$1/lib.sh"; resolve_uid com.android.chrome' sh "$MOD")
 assert_eq "$fb" "10307" "packages.list fallback"
 vpn=$(/bin/sh -c '. "$1/lib.sh"; get_vpn_uids 1' sh "$MOD")
 assert_eq "$vpn" "10205" "VPN UID parse"
-pass "UID map and VPN detection"
+pass "UID map and VPN detection; new+legacy controller package exemption list"
 
 echo "[3] Private DNS custody and restoration"
 set_dns_original
@@ -258,7 +264,12 @@ grep -Fq -- "uid-owner 10307 -j REDIRECT --to-ports 1053" "$LOG" || fail "whitel
 if grep -F -- "uid-owner 10266 -j REDIRECT --to-ports 1053" "$LOG" | grep -q .; then fail "domestic UID DNS was redirected"; fi
 grep -Fq -- "TPMETA_OUT6" "$LOG" || fail "IPv6 external block chain missing"
 grep -F -- "uid-owner 10307 -j REJECT --reject-with icmp6-adm-prohibited" "$LOG" | grep -q . || fail "proxied app IPv6 block missing"
-pass "whitelist-only IPv4 MARK/DNS redirect + explicit IPv6 reject"
+for own in 10400 10401; do
+  grep -Fq -- "iptables -w -t mangle -A TPMETA_OUT -m owner --uid-owner $own -j RETURN" "$LOG" || fail "controller UID $own not exempted in IPv4 mangle"
+  grep -Fq -- "iptables -w -t nat -A TPMETA_DNS -m owner --uid-owner $own -j RETURN" "$LOG" || fail "controller UID $own not exempted from DNS redirect"
+  grep -Fq -- "ip6tables -w -t filter -A TPMETA_OUT6 -m owner --uid-owner $own -j RETURN" "$LOG" || fail "controller UID $own not exempted from IPv6 block"
+done
+pass "whitelist-only IPv4 MARK/DNS redirect + explicit IPv6 reject; new+legacy controller UID exemptions"
 
 status=$(/bin/sh "$MOD/ctl.sh" status)
 printf '%s' "$status" | python3 -c '
@@ -279,71 +290,91 @@ pass "status JSON has no secret and reports policy/interface correctly"
 # allowlisted API operations on their behalf.
 if /bin/sh "$MOD/ctl.sh" get-api-secret >/dev/null 2>&1; then fail "removed get-api-secret command still exists"; fi
 api_out=$(/bin/sh "$MOD/ctl.sh" api version)
-assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","mode":"rule"}' "ctl api version body"
+assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","meta":true}' "ctl api version strict allowlist body"
 assert_no_sensitive "ctl api version" "$api_out"
+grep -Fq 'AUTH_CONFIG_OK mode=600' "$LOG" || fail "API auth was not supplied by a 600 curl config file"
+if grep -Fq "$SECRET" "$LOG" || grep -Fq 'Authorization: Bearer' "$LOG"; then fail "API secret appeared in curl argv/log"; fi
+if ls "$DATA/run"/api-auth.*.cfg >/dev/null 2>&1; then fail "API auth config temp file was not removed"; fi
 : > "$LOG"
 api_out=$(/bin/sh "$MOD/ctl.sh" api refresh mj)
-assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","mode":"rule"}' "ctl api refresh body"
+assert_eq "$api_out" "" "ctl api refresh must be body-less"
 grep -Fq -- "-X PUT" "$LOG" || fail "ctl api refresh did not use PUT"
 grep -Fq -- "/providers/proxies/mj" "$LOG" || fail "ctl api refresh path"
+grep -Fq 'AUTH_CONFIG_OK mode=600' "$LOG" || fail "refresh auth config not private"
+if grep -Fq "$SECRET" "$LOG" || grep -Fq 'Authorization: Bearer' "$LOG"; then fail "refresh secret appeared in curl argv/log"; fi
+if ls "$DATA/run"/api-auth.*.cfg >/dev/null 2>&1; then fail "refresh auth config temp file was not removed"; fi
 before=$(wc -l < "$LOG")
 if /bin/sh "$MOD/ctl.sh" api refresh '../bad' >/dev/null 2>&1; then fail "ctl api refresh accepted traversal"; fi
 assert_eq "$(wc -l < "$LOG")" "$before" "invalid provider must not reach curl"
 
-# Even if a compromised/buggy core returns credential-looking fields on an
-# allowed endpoint, ctl.sh filters the JSON before writing stdout.
-MALICIOUS_API='{"version":"v1.19.35-meta-mock","secret":"'"$SECRET"'","password":"P@ssw0rd-UUID","uuid":"11111111-2222-3333-4444-555555555555","token":"SUBSCRIPTION_TOKEN_ABC","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","nested":{"password":"nested-secret","rules":[]}}'
+# Even a compromised core returning extra credential/custom/URI fields cannot
+# leak: version is re-emitted from two allowlisted fields, and control ops are
+# intentionally body-less. Unknown operations are rejected before curl.
+MALICIOUS_API='{"version":"v1.19.35-meta-mock","meta":true,"secret":"'"$SECRET"'","password":"P@ssw0rd-UUID","uuid":"11111111-2222-3333-4444-555555555555","token":"SUBSCRIPTION_TOKEN_ABC","client-id":"CUSTOM_CLIENT_ID_LEAK","client-secret":"CUSTOM_CLIENT_SECRET_LEAK","api-key":"CUSTOM_API_KEY_LEAK","uri":"vless://11111111-2222-3333-4444-555555555555:P@ssw0rd-UUID@example.invalid:443?token=SUBSCRIPTION_TOKEN_ABC","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","nested":{"password":"nested-secret","rules":[]}}'
 : > "$LOG"
-for op in version rules connections close-connections; do
-  api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api "$op") || fail "sanitized API op failed: $op"
-  assert_no_sensitive "ctl api $op" "$api_out"
-  printf '%s' "$api_out" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["password"]=="[REDACTED]" and d["secret"]=="[REDACTED]" and d["uuid"]=="[REDACTED]" and d["token"]=="[REDACTED]" and d["url"]=="[REDACTED]" and d["nested"]["password"]=="[REDACTED]"' || fail "API field redaction/JSON shape: $op"
+api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api version) || fail "strict API version failed"
+assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","meta":true}' "version response must contain only projected fields"
+for needle in "$SECRET" 'CUSTOM_CLIENT_ID_LEAK' 'CUSTOM_CLIENT_SECRET_LEAK' 'CUSTOM_API_KEY_LEAK' 'vless://' 'password' 'uuid' 'token' 'url'; do
+  case "$api_out" in *"$needle"*) fail "strict version response leaked forbidden material";; esac
 done
-api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api refresh mj) || fail "sanitized API refresh failed"
-assert_no_sensitive "ctl api refresh" "$api_out"
+api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api refresh mj) || fail "body-less refresh failed"
+assert_eq "$api_out" "" "malicious refresh response must be discarded"
+api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api close-connections) || fail "body-less close-connections failed"
+assert_eq "$api_out" "" "malicious close-connections response must be discarded"
+BAD_VERSION='{"version":"vless://11111111-2222-3333-4444-555555555555@example.invalid","meta":true,"client-secret":"CUSTOM_CLIENT_SECRET_LEAK"}'
+if bad_out=$(MOCK_API_BODY="$BAD_VERSION" /bin/sh "$MOD/ctl.sh" api version 2>/dev/null); then fail "non-semver version value accepted"; fi
+assert_eq "$bad_out" "" "rejected version must emit nothing"
 
-# Raw credential-bearing dumps are no longer exposed at all.
-for op in configs proxies providers get-api-secret; do
+# Raw/credential-bearing endpoints and free-form dumps are not exposed at all.
+for op in configs proxies providers rules connections get-api-secret; do
   before=$(wc -l < "$LOG")
   if /bin/sh "$MOD/ctl.sh" api "$op" >/dev/null 2>&1; then fail "unsafe ctl api operation still accepted: $op"; fi
   assert_eq "$(wc -l < "$LOG")" "$before" "rejected API op must not reach curl: $op"
 done
-pass "restricted ctl api gateway filters responses; raw credential dumps removed"
+pass "strict API projection: version-only fields, body-less controls, header config hidden from argv"
 
-# Config-reading commands must return redacted text by default.
+# Config-reading commands return metadata only; raw YAML/JSON text never leaves
+# the module, including malformed/leaky mihomo test output.
 mkdir -p "$ROOT/cmfa/11111111-2222-3333-4444-555555555555"
 cat > "$DATA/profiles/main/raw.yaml" <<EOF
 mixed-port: 7890
 secret: '$SECRET'
 proxies:
-  - {name: demo, type: vless, server: example.invalid, uuid: 11111111-2222-3333-4444-555555555555, password: P@ssw0rd-UUID}
+  - {name: demo, type: vless, server: example.invalid, uuid: 11111111-2222-3333-4444-555555555555, password: P@ssw0rd-UUID, client-id: CUSTOM_CLIENT_ID_LEAK, client-secret: CUSTOM_CLIENT_SECRET_LEAK}
+uri: vless://11111111-2222-3333-4444-555555555555:P@ssw0rd-UUID@example.invalid:443?security=reality
 proxy-providers:
   ovo:
     url: https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC
 EOF
 cat > "$ROOT/cmfa/11111111-2222-3333-4444-555555555555/config.yaml" <<EOF
 proxies:
-  - {name: foreign, type: vmess, server: example.invalid, uuid: 11111111-2222-3333-4444-555555555555, password: P@ssw0rd-UUID}
+  - {name: foreign, type: vmess, server: example.invalid, uuid: 11111111-2222-3333-4444-555555555555, password: P@ssw0rd-UUID, api-key: CUSTOM_API_KEY_LEAK}
+uri: ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@example.invalid:8388
 EOF
 cat > "$DATA/profiles/index.json" <<EOF
 [{"id":"main","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","secret":"$SECRET"}]
 EOF
-for spec in "read-profile main raw" "read-profile main runtime" "read-cmfa 11111111-2222-3333-4444-555555555555" "get-profiles"; do
-  # shellcheck disable=SC2086
-  out=$(/bin/sh "$MOD/ctl.sh" $spec)
-  assert_no_sensitive "ctl $spec" "$out"
-done
-printf '%s' "$out" | grep -Fq 'SUBSCRIPTION_TOKEN_ABC' && fail "get-profiles leaked token"
 profile_out=$(/bin/sh "$MOD/ctl.sh" read-profile main raw)
-printf '%s' "$profile_out" | grep -Fq 'REDACTED' || fail "read-profile raw not redacted"
-printf '%s' "$profile_out" | grep -Fq 'password' && { printf '%s' "$profile_out" | grep -Eq 'password: P@ssw0rd' && fail "read-profile password leaked"; }
+printf '%s' "$profile_out" | python3 -c 'import json,sys,re; d=json.load(sys.stdin); assert set(d)=={"profile","kind","bytes","sha256"}; assert d["profile"]=="main" and d["kind"]=="raw" and isinstance(d["bytes"],int) and re.fullmatch(r"[0-9a-f]{64}",d["sha256"])' || fail "read-profile raw is not metadata-only"
+assert_no_sensitive "read-profile raw metadata" "$profile_out"
 runtime_out=$(/bin/sh "$MOD/ctl.sh" read-profile main runtime)
-printf '%s' "$runtime_out" | grep -Fq '[REDACTED]' || fail "read-profile runtime not redacted"
+printf '%s' "$runtime_out" | python3 -c 'import json,sys,re; d=json.load(sys.stdin); assert set(d)=={"profile","kind","bytes","sha256"}; assert d["kind"]=="runtime" and re.fullmatch(r"[0-9a-f]{64}",d["sha256"])' || fail "read-profile runtime is not metadata-only"
+assert_no_sensitive "read-profile runtime metadata" "$runtime_out"
 cmfa_out=$(/bin/sh "$MOD/ctl.sh" read-cmfa 11111111-2222-3333-4444-555555555555)
-printf '%s' "$cmfa_out" | grep -Fq '[REDACTED]' || fail "read-cmfa not redacted"
+printf '%s' "$cmfa_out" | python3 -c 'import json,sys,re; d=json.load(sys.stdin); assert set(d)=={"uuid","bytes","sha256"}; assert re.fullmatch(r"[0-9a-f]{64}",d["sha256"])' || fail "read-cmfa is not metadata-only"
+profiles_out=$(/bin/sh "$MOD/ctl.sh" get-profiles)
+printf '%s' "$profiles_out" | python3 -c 'import json,sys; assert json.load(sys.stdin)==["main"]' || fail "get-profiles must enumerate validated IDs only"
+assert_no_sensitive "get-profiles IDs" "$profiles_out"
 test_out=$(MOCK_TEST_OUTPUT_LEAK=1 /bin/sh "$MOD/ctl.sh" test-config main)
-assert_no_sensitive "ctl test-config" "$test_out"
-pass "read-profile/read-cmfa/get-profiles/test-config outputs are redacted"
+assert_eq "$test_out" '{"ok":true,"exitCode":0}' "successful test-config must return status only"
+if fail_out=$(MOCK_TEST_FAIL=1 /bin/sh "$MOD/ctl.sh" test-config main); then fail "failed mihomo -t reported success"; fi
+assert_eq "$fail_out" '{"ok":false,"exitCode":1}' "failed test-config must return status only"
+for out in "$profile_out" "$runtime_out" "$cmfa_out" "$profiles_out" "$test_out" "$fail_out"; do
+  for needle in 'CUSTOM_CLIENT_ID_LEAK' 'CUSTOM_CLIENT_SECRET_LEAK' 'CUSTOM_API_KEY_LEAK' 'vless://' 'ss://' 'SUBSCRIPTION_TOKEN_ABC' 'P@ssw0rd-UUID'; do
+    case "$out" in *"$needle"*) fail "metadata/status output leaked forbidden material";; esac
+  done
+done
+pass "read-profile/read-cmfa/get-profiles/test-config return structured metadata/status only"
 
 # Hostile SSID must still yield parseable JSON and preserve characters.
 python3 - "$ROOT/ssid.txt" <<'PY'
@@ -361,10 +392,12 @@ pass "JSON escaping handles quote, backslash and TAB"
 # Redacted streaming logs (fake mihomo emitted token/bearer/secret at startup).
 for i in $(seq 1 30); do grep -Fq "REDACTED_URL" "$DATA/run/mihomo.log" 2>/dev/null && break; sleep 0.1; done
 grep -Fq "https://[REDACTED_URL]" "$DATA/run/mihomo.log" || fail "mihomo URL token not redacted"
-for leak in VERY_SENSITIVE_QUERY_TOKEN VERY_SENSITIVE_BEARER_123456 "$SECRET"; do
+grep -Fq "[REDACTED_URI]" "$DATA/run/mihomo.log" || fail "proxy URI was not replaced whole"
+grep -Fq "[REDACTED_FIELD]" "$DATA/run/mihomo.log" || fail "vendor-specific auth field not redacted"
+for leak in VERY_SENSITIVE_QUERY_TOKEN VERY_SENSITIVE_BEARER_123456 "$SECRET" 11111111-2222-3333-4444-555555555555 'P@ssw0rd-UUID' 'vless://' 'vmess://' 'ss://' 'trojan://' 'socks5://' 'eyJ2IjoiMiIsInBz' 'YWVzLTI1Ni1nY206cGFzc3dvcmQ' 'trojan-password' 'socks-pass' CUSTOM_CLIENT_ID_LEAK CUSTOM_CLIENT_SECRET_LEAK CUSTOM_API_KEY_LEAK; do
   if grep -Fq "$leak" "$DATA/run/mihomo.log"; then fail "core log leaked sensitive value"; fi
 done
-pass "mihomo stdout/stderr redacted before reaching disk"
+pass "mihomo stdout/stderr redacts URL query/Bearer/secret + vless/vmess/ss/trojan/socks URIs + vendor auth fields"
 
 hash_before=$(sha256sum "$DATA/profiles/main/runtime.yaml" | awk '{print $1}')
 if [ "${DEBUG_LOCKS:-0}" = "1" ]; then
@@ -495,13 +528,16 @@ printf '%s\n' "$out" | grep -Fq "OK: ovo refreshed" || fail "refresh ovo output"
 printf '%s\n' "$out" | grep -Fq "OK: mj refreshed" || fail "refresh mj output"
 grep -Fq -- "--connect-timeout 5 --max-time 40 --retry 2 --retry-delay 2 --retry-connrefused" "$LOG" || fail "curl timeout/retry flags missing"
 grep -Fq -- "/providers/proxies/ovo" "$LOG" || fail "provider path missing"
+assert_eq "$(grep -Fc 'AUTH_CONFIG_OK mode=600' "$LOG")" "2" "refresh must use private curl config for each provider"
+if grep -Fq "$SECRET" "$LOG" || grep -Fq 'Authorization: Bearer' "$LOG"; then fail "refresh helper exposed secret in curl argv/log"; fi
+if ls "$DATA/run"/refresh-auth.*.cfg >/dev/null 2>&1; then fail "refresh auth config temp file was not removed"; fi
 calls=$(wc -l < "$LOG")
 if out=$(TPROXY_CURL="$ROOT/mockbin/curl" /bin/sh "$REPO/scripts/refresh_sub.sh" '../ovo' 2>&1); then fail "invalid provider accepted"; fi
 printf '%s' "$out" | grep -Fq "INVALID provider name" || fail "invalid provider diagnostic"
 assert_eq "$(wc -l < "$LOG")" "$calls" "invalid provider must not invoke curl"
 if out=$(MOCK_CURL_CODE=503 TPROXY_CURL="$ROOT/mockbin/curl" /bin/sh "$REPO/scripts/refresh_sub.sh" mj 2>&1); then fail "503 reported success"; fi
 printf '%s' "$out" | grep -Fq "FAILED: mj (HTTP 503)" || fail "503 diagnostic"
-pass "provider validation, connect/max timeouts, retries and failure reporting"
+pass "provider validation, timeouts/retries, private auth config, cleanup and failure reporting"
 
 echo "[8] controller UI backend: fast status, mode switch, whitelist save"
 write_state 1 rule

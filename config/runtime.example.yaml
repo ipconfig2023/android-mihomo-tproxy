@@ -115,10 +115,13 @@ proxy-groups:
   # Health-checked automatic selection / failover across both pools.
   - name: "♻️ 自动选择"
     type: url-test
-    url: https://www.gstatic.com/generate_204
+    url: https://www.google.com/generate_204
     interval: 600
     tolerance: 100
     lazy: false
+    # Curated TCP nodes from both providers. Hysteria2/QUIC nodes were observed
+    # to pass cached health checks while carrying no downlink on this device.
+    filter: "^(新加坡1X-Reality|日本1X-Reality|台湾1X-Reality|香港WAP-优化|香港-优化|美国LA-优化-GPT|英国-优化-GPT|日本-优化)$"
     use: [ovo, mj]
 
   - name: "🎯 全球直连"
@@ -142,16 +145,12 @@ proxy-groups:
     use: [ovo, mj]
 
   - name: "🤖 人工智能"
-    # OpenAI/ChatGPT rejects Hong Kong. Pick the fastest healthy node from
-    # regions that OpenAI supports instead of inheriting the main auto group's
-    # HK result. Update this include-regex if your provider uses other names.
-    type: url-test
-    url: https://www.gstatic.com/generate_204
-    interval: 600
-    tolerance: 100
-    lazy: false
-    filter: "新加坡|日本|台湾|美国|US|UK|英国|德国|DE|荷兰|NL|加拿大|CA|法国|FR|韩国|KR|SG|JP|TW|印尼|马来西亚"
-    use: [ovo, mj]
+    # OpenAI rejects Hong Kong and the fastest main-auto result is often HK or
+    # an unreliable HY2 node. Pin AI traffic to a verified Singapore node from
+    # OVO (confirmed: ChatGPT HTTP 200, OpenAI API HTTP 401 without auth).
+    type: select
+    use: [ovo]
+    filter: "^新加坡1X-Reality$"
 
   - name: "📲 电报消息"
     type: select

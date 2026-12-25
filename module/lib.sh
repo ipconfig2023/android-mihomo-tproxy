@@ -4,7 +4,9 @@
 # variables. Production installs leave them unset and use Android defaults.
 MODDIR="${TPROXY_MODDIR:-/data/adb/modules/tproxy_meta}"
 DATADIR="${TPROXY_DATADIR:-/data/adb/tproxy_meta}"
-APP_PKG="io.github.igngserver.tproxymeta"
+# Controller/upstream packages whose own network traffic must bypass TPROXY.
+# Both the new native controller and the legacy upstream app are exempted.
+APP_PKGS="${TPROXY_APP_PKGS:-dev.tproxy.controller io.github.igngserver.tproxymeta}"
 umask 077
 RUNDIR="$DATADIR/run"
 WIFI_OVERRIDE="$RUNDIR/wifi.once"
@@ -91,20 +93,8 @@ redact_stream() {
   if [ -n "$BUSYBOX" ] && [ -x "$BUSYBOX" ] && [ -r "$MODDIR/redact.awk" ]; then
     "$BUSYBOX" awk -v secfile="$SECRET_FILE" -f "$MODDIR/redact.awk"
   else
-    sed -E 's#(https?://[^/ "@]+)@#\1***@#g; s#(https?://[^?" ]+)\?[^" ]+#\1?***#g; s#(token|access_token|password|passwd|pwd|secret|key)=[^&" ]+#***#g'
+    sed -E 's#(https?://[^/ "@]+)@#\1***@#g; s#(https?://[^?" ]+)\?[^" ]+#\1?***#g; s#(vless|vmess|ss|ssr|trojan|socks5?|socks4a?|hysteria2?|hy2|tuic|anytls|wireguard|wg)://[^" ]+#[REDACTED_URI]#g; s#(token|access_token|password|passwd|pwd|secret|key)=[^&" ]+#***#g; s#(client[-_]id|client[-_]secret|private[-_]key|pre[-_]shared[-_]key|auth[-_]str|obfs[-_]password|access[-_]key|secret[-_]key|api[-_]key|session[-_]token|credential|credentials|cookie|set-cookie)([[:space:]]*[:=][[:space:]]*)[^,}&" ]+#\1[REDACTED_FIELD]#g'
   fi
-}
-
-# Redaction for YAML/JSON configuration text shown by ctl.sh read-profile,
-# read-cmfa and get-profiles. Block-style YAML lines are replaced wholesale;
-# flow-style maps `{name: ..., uuid: ..., password: ...}` are scrubbed field by
-# field. URLs/queries and the literal local API secret are then handled by
-# redact_stream.
-redact_config_output() {
-  sed -E '
-    s/^([[:space:]]*(-[[:space:]]+)?(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url|obfs-password|obfs_password)[[:space:]]*:[[:space:]]*).*/\1"[REDACTED]"/g
-    s/([,{][[:space:]]*(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url|obfs-password|obfs_password)[[:space:]]*:[[:space:]]*)("[^"]*"|[^,}[:space:]]+)/\1"[REDACTED]"/g
-  ' | redact_stream
 }
 
 redact_text() {
@@ -463,6 +453,19 @@ read_pkg_uids() {
   printf '%s' "${uids# }"
 }
 
+resolve_app_uids() {
+  uids=""
+  for pkg in $APP_PKGS; do
+    u=$(resolve_uid "$pkg")
+    [ -n "$u" ] || continue
+    case " $uids " in
+      *" $u "*) ;;
+      *) uids="$uids $u" ;;
+    esac
+  done
+  printf '%s' "${uids# }"
+}
+
 get_vpn_uids() {
   force_scan="${1:-0}"
   if [ "$force_scan" = "1" ]; then
@@ -745,26 +748,38 @@ validate_runtime_semantics() {
   return 0
 }
 
+# Write curl --config to a private file so the API secret never appears in
+# curl argv (/proc/PID/cmdline) and is not visible via process listings.
+mihomo_curl_auth_config() {
+  _auth_path="$1"
+  [ -s "$SECRET_FILE" ] || return 1
+  _sec=$(cat "$SECRET_FILE" 2>/dev/null)
+  api_secret_valid "$_sec" || return 1
+  (umask 077; printf 'header = "Authorization: Bearer %s"\n' "$_sec" > "$_auth_path") || return 1
+  chmod 600 "$_auth_path" 2>/dev/null || return 1
+}
+
 mihomo_api_request() {
   _method="$1"
   _path="$2"
   _body="${3:-}"
   [ -s "$SECRET_FILE" ] || return 1
   [ -x "$CURL_BIN" ] || return 1
-  _sec=$(cat "$SECRET_FILE" 2>/dev/null)
   _out="$RUNDIR/api.out"
+  _auth_cfg="$RUNDIR/api-auth.$$.cfg"
+  mihomo_curl_auth_config "$_auth_cfg" || return 1
   if [ -n "$_body" ]; then
-    _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-5}" -o "$_out" -w '%{http_code}' \
-      -X "$_method" -H "Authorization: Bearer $_sec" -H 'Content-Type: application/json' \
+    _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-5}" --config "$_auth_cfg" -o "$_out" -w '%{http_code}' \
+      -X "$_method" -H 'Content-Type: application/json' \
       --data "$_body" "http://127.0.0.1:${API_PORT}${_path}" 2>/dev/null)
     _rc=$?
   else
-    _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-5}" -o "$_out" -w '%{http_code}' \
-      -X "$_method" -H "Authorization: Bearer $_sec" \
+    _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-5}" --config "$_auth_cfg" -o "$_out" -w '%{http_code}' \
+      -X "$_method" \
       "http://127.0.0.1:${API_PORT}${_path}" 2>/dev/null)
     _rc=$?
   fi
-  rm -f "$_out"
+  rm -f "$_auth_cfg" "$_out"
   [ "$_rc" = 0 ] || return 1
   case "$_code" in 200|204) return 0;; *) return 1;; esac
 }
@@ -780,30 +795,47 @@ mihomo_set_mode() {
   mihomo_api_request PATCH /configs "{\"mode\":\"$1\"}"
 }
 
-# Field-level filtering applied to every API response returned by ctl.sh api.
-# It is defence in depth on top of the safe endpoint allowlist: sensitive JSON
-# fields are replaced and URL query strings / the literal API secret are
-# scrubbed before any byte reaches stdout.
-sanitize_api_output() {
-  sed -E '
-    s/("(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url)"[[:space:]]*:[[:space:]]*)"([^"\\]|\\.)*"/\1"[REDACTED]"/g
-    s/("(secret|password|passwd|pwd|token|access_token|refresh_token|uuid|private-key|private_key|pre-shared-key|psk|auth-str|auth_str|authorization|proxy-authorization|url)"[[:space:]]*:[[:space:]]*)([0-9]+|true|false|null)/\1"[REDACTED]"/g
-  ' | redact_stream
+# Convert mihomo /version JSON into a new two-field object. No raw response
+# bytes are returned: only a character-validated version string and a boolean.
+emit_version_allowlist() {
+  _parsed=$(awk '
+    {
+      if (match($0, /"version"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+        t = substr($0, RSTART, RLENGTH)
+        sub(/^"version"[[:space:]]*:[[:space:]]*"/, "", t)
+        sub(/"$/, "", t)
+        ver = t
+      }
+      if (match($0, /"meta"[[:space:]]*:[[:space:]]*true/)) meta = "true"
+      else if (match($0, /"meta"[[:space:]]*:[[:space:]]*false/)) meta = "false"
+    }
+    END {
+      if (ver == "") exit 1
+      if (meta == "") meta = "false"
+      print ver ":" meta
+    }
+  ' 2>/dev/null) || return 1
+  # Use ':' (not '|') as separator: Android mksh treats unescaped | in a
+  # parameter-expansion pattern specially.
+  _ver=${_parsed%%:*}
+  _meta=${_parsed#*:}
+  [ -n "$_ver" ] || return 1
+  [ "${#_ver}" -le 64 ] || return 1
+  case "$_ver" in *[!A-Za-z0-9._+-]*) return 1 ;; esac
+  case "$_meta" in true|false) ;; *) return 1 ;; esac
+  printf '{"version":"%s","meta":%s}\n' "$_ver" "$_meta"
 }
 
-# Restricted API gateway for controller apps. Only safe read/control
-# operations are exposed. Raw /configs, /proxies and /providers dumps are
-# intentionally absent because they may contain credentials or URLs.
-# Every successful body is captured privately first and passed through
-# sanitize_api_output before being written to stdout.
+# Restricted API gateway. Only version (strict projected fields) plus two
+# body-less control operations are exposed. Rules/connections/configs/proxies/
+# providers raw JSON is never returned; arbitrary custom auth fields therefore
+# cannot leak through an API allowlist bypass.
 mihomo_api_proxy() {
   _op="${1:-}"
   shift 2>/dev/null || true
   _method=GET
   case "$_op" in
     version) _path=/version ;;
-    rules) _path=/rules ;;
-    connections) _path=/connections ;;
     close-connections) _method=DELETE; _path=/connections ;;
     refresh)
       _provider="${1:-}"
@@ -815,25 +847,29 @@ mihomo_api_proxy() {
     *) return 2 ;;
   esac
   [ -s "$SECRET_FILE" ] && [ -x "$CURL_BIN" ] || return 1
-  _sec=$(cat "$SECRET_FILE" 2>/dev/null)
   _resp="$RUNDIR/api-response.$$.out"
+  _auth_cfg="$RUNDIR/api-auth.$$.cfg"
+  mihomo_curl_auth_config "$_auth_cfg" || return 1
   _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-15}" \
-    -o "$_resp" -w '%{http_code}' \
-    -X "$_method" -H "Authorization: Bearer $_sec" \
+    --config "$_auth_cfg" -o "$_resp" -w '%{http_code}' \
+    -X "$_method" \
     "http://127.0.0.1:${API_PORT}${_path}" 2>/dev/null)
   _rc=$?
+  rc=1
   if [ "$_rc" = 0 ]; then
     case "$_code" in
       200|204)
-        if [ -s "$_resp" ]; then sanitize_api_output < "$_resp"; fi
-        rc=0
+        if [ "$_op" = "version" ]; then
+          if emit_version_allowlist < "$_resp"; then rc=0; fi
+        else
+          # DELETE/PUT refresh responses are intentionally body-less.
+          rc=0
+        fi
         ;;
       *) rc=1 ;;
     esac
-  else
-    rc=1
   fi
-  rm -f "$_resp"
+  rm -f "$_auth_cfg" "$_resp"
   return "$rc"
 }
 
@@ -992,12 +1028,12 @@ compute_rules_hash() {
     blacklist) bl=$(read_pkg_uids "$BLACKLIST_CONF");;
   esac
   [ "$BYPASS_VPN_APPS" = "1" ] && vpn=$(get_vpn_uids)
-  printf '%s|%s|%s|%s|%s' "$APP_MODE" "$wl" "$bl" "$vpn" "$(resolve_uid "$APP_PKG")"
+  printf '%s|%s|%s|%s|%s' "$APP_MODE" "$wl" "$bl" "$vpn" "$(resolve_app_uids)"
 }
 
 _install_rules_body() {
   teardown_rules
-  IFS='|' read -r APP_MODE WL_UIDS BL_UIDS VPN_UIDS OWN_UID <<EOF
+  IFS='|' read -r APP_MODE WL_UIDS BL_UIDS VPN_UIDS OWN_UIDS <<EOF
 $CUR_HASH
 EOF
   # Policy routing: pref 9000 runs before Android netd (10000+) and VPN rules
@@ -1014,7 +1050,9 @@ EOF
   # Protect core Android daemons (root/netd=0, system=1000, radio/VoLTE=1001, wifi=1010, network_stack=1073)
   "$IPT" -w -t mangle -A TPMETA_OUT -m owner --uid-owner 0-1999 -j MARK --set-xmark 0x0/"$FWMARK" || return 1
   "$IPT" -w -t mangle -A TPMETA_OUT -m owner --uid-owner 0-1999 -j RETURN || return 1
-  [ -z "$OWN_UID" ] || "$IPT" -w -t mangle -A TPMETA_OUT -m owner --uid-owner "$OWN_UID" -j RETURN || return 1
+  for u in $OWN_UIDS; do
+    "$IPT" -w -t mangle -A TPMETA_OUT -m owner --uid-owner "$u" -j RETURN || return 1
+  done
 
   # Bypass VPN apps themselves so Tailscale / WireGuard / other VPN tunnels coexist seamlessly
   for u in $VPN_UIDS; do
@@ -1065,7 +1103,9 @@ EOF
   "$IPT" -w -t nat -A TPMETA_DNS -m owner --gid-owner "$MIHOMO_GID" -j RETURN || return 1
   "$IPT" -w -t nat -A TPMETA_DNS -d 127.0.0.0/8 -j RETURN || return 1
   "$IPT" -w -t nat -A TPMETA_DNS -d 100.64.0.0/10 -j RETURN || return 1
-  [ -z "$OWN_UID" ] || "$IPT" -w -t nat -A TPMETA_DNS -m owner --uid-owner "$OWN_UID" -j RETURN || return 1
+  for u in $OWN_UIDS; do
+    "$IPT" -w -t nat -A TPMETA_DNS -m owner --uid-owner "$u" -j RETURN || return 1
+  done
   for u in $VPN_UIDS; do
     "$IPT" -w -t nat -A TPMETA_DNS -m owner --uid-owner "$u" -j RETURN || return 1
   done
@@ -1103,7 +1143,9 @@ EOF
   "$IP6T" -w -t filter -A TPMETA_OUT6 -d fe80::/10 -j RETURN || return 1
   "$IP6T" -w -t filter -A TPMETA_OUT6 -d fc00::/7 -j RETURN || return 1
   "$IP6T" -w -t filter -A TPMETA_OUT6 -d ff00::/8 -j RETURN || return 1
-  [ -z "$OWN_UID" ] || "$IP6T" -w -t filter -A TPMETA_OUT6 -m owner --uid-owner "$OWN_UID" -j RETURN || return 1
+  for u in $OWN_UIDS; do
+    "$IP6T" -w -t filter -A TPMETA_OUT6 -m owner --uid-owner "$u" -j RETURN || return 1
+  done
   for u in $VPN_UIDS; do
     "$IP6T" -w -t filter -A TPMETA_OUT6 -m owner --uid-owner "$u" -j RETURN || return 1
   done

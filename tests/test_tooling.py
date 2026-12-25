@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,15 +80,18 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(groups["♻️ 自动选择"]["interval"], 600)
         self.assertEqual(groups["♻️ 自动选择"]["tolerance"], 100)
         self.assertIs(groups["♻️ 自动选择"]["lazy"], False)
+        self.assertEqual(groups["♻️ 自动选择"]["url"], "https://www.google.com/generate_204")
+        self.assertIn("新加坡1X-Reality", groups["♻️ 自动选择"]["filter"])
+        self.assertNotIn("HY2", groups["♻️ 自动选择"]["filter"])
         self.assertEqual(groups["🚥 故障转移"]["interval"], 300)
         self.assertIs(groups["🚥 故障转移"]["lazy"], True)
         self.assertEqual(groups["🎛 负载均衡"]["interval"], 900)
         self.assertIs(groups["🎛 负载均衡"]["lazy"], True)
         ai = groups["🤖 人工智能"]
-        self.assertEqual(ai["type"], "url-test")
-        self.assertEqual(ai["interval"], 600)
+        self.assertEqual(ai["type"], "select")
+        self.assertEqual(ai["use"], ["ovo"])
+        self.assertEqual(ai["filter"], "^新加坡1X-Reality$")
         self.assertIn("新加坡", ai["filter"])
-        self.assertIn("日本", ai["filter"])
         self.assertNotIn("香港", ai["filter"])
         self.assertNotIn("HK", ai["filter"])
         secret = (self.out / "secret").read_text(encoding="utf-8")
@@ -212,22 +216,70 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("RUNTIME_MARKER", self.read("module/lib.sh"))
         self.assertIn("generated-by-render-config-v1", self.read("scripts/render-config.py"))
 
-    def test_api_gateway_has_no_raw_credential_dumps_and_filters_output(self):
+    def test_api_gateway_is_strict_projection_and_hides_secret_from_argv(self):
         lib = self.read("module/lib.sh")
         gateway = lib[lib.index("mihomo_api_proxy()"):lib.index("preflight_runtime()")]
-        self.assertNotIn("configs) _path", gateway)
-        self.assertNotIn("proxies) _path", gateway)
-        self.assertNotIn("providers) _path", gateway)
-        for op in ("version) _path", "rules) _path", "connections) _path", "refresh)"):
+        for forbidden in ("configs)", "proxies)", "providers)", "rules)", "connections)"):
+            self.assertNotIn(forbidden + " _path", gateway)
+        for op in ("version) _path", "close-connections)", "refresh)"):
             self.assertIn(op, gateway)
-        self.assertIn("sanitize_api_output", gateway)
-        self.assertIn('"[REDACTED]"', lib)
+        self.assertIn("emit_version_allowlist", gateway)
+        self.assertNotIn("sanitize_api_output", lib)
+        self.assertNotIn('-H "Authorization: Bearer $_sec"', lib)
+        self.assertIn("--config", gateway)
+        self.assertIn("mihomo_curl_auth_config", lib)
+        refresh = self.read("scripts/refresh_sub.sh")
+        self.assertIn('--config "$AUTH_CFG"', refresh)
+        self.assertNotIn('Bearer $SEC', refresh)
+        self.assertIn("trap 'rm -f \"$AUTH_CFG\"'", refresh)
 
-    def test_config_readers_are_redacted(self):
+    def test_config_readers_return_metadata_only(self):
         ctl = self.read("module/ctl.sh")
-        self.assertIn("redact_config_output < \"$f\"", ctl)
-        self.assertIn("redact_stream < \"$PROFILES_DIR/index.json\"", ctl)
-        self.assertIn("redact_config_output < \"$RUNDIR/test.out\"", ctl)
+        self.assertNotIn("redact_config_output", ctl)
+        self.assertNotIn("redact_stream < \"$PROFILES_DIR/index.json\"", ctl)
+        for key in ('"profile":"%s","kind":"%s","bytes":%d,"sha256":"%s"', '"uuid":"%s","bytes":%d,"sha256":"%s"'):
+            self.assertIn(key, ctl)
+        self.assertIn('"ok":true,"exitCode":0', ctl)
+        self.assertIn('"ok":false,"exitCode":%d', ctl)
+        self.assertIn("Enumerating validated directory IDs", ctl)
+
+    def test_controller_exemption_merges_new_and_legacy_packages(self):
+        lib = self.read("module/lib.sh")
+        self.assertIn('APP_PKGS="${TPROXY_APP_PKGS:-dev.tproxy.controller io.github.igngserver.tproxymeta}"', lib)
+        self.assertIn("resolve_app_uids()", lib)
+        for old in ("--uid-owner \"$OWN_UID\"", "resolve_uid \"$APP_PKG\""):
+            self.assertNotIn(old, lib)
+        self.assertEqual(lib.count('for u in $OWN_UIDS; do'), 3)
+
+    def test_release_signing_is_not_debug_and_ci_verifies_fingerprint(self):
+        gradle = self.read("controller-app/app/build.gradle")
+        self.assertNotIn("signingConfigs.debug", gradle)
+        self.assertIn("TPROXY_RELEASE_STORE_FILE", gradle)
+        self.assertIn("if (hasReleaseSigning)", gradle)
+        verify = self.read("controller-app/scripts/verify-release.sh")
+        workflow = self.read("controller-app/ci/controller-release.yml")
+        fingerprint = "5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2"
+        self.assertIn(fingerprint, verify)
+        self.assertIn(fingerprint, workflow)
+        self.assertIn("verify --verbose --print-certs", workflow)
+        self.assertIn("APKSIGNER", workflow)
+        self.assertIn("sha256sum", workflow)
+        self.assertIn("secrets.TPROXY_RELEASE_KEYSTORE_BASE64", workflow)
+        self.assertNotIn("storePassword '", gradle)
+
+    def test_controller_mode_result_jvm_regressions(self):
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if not javac or not java:
+            self.skipTest("JDK not available for ModeResult JVM regression")
+        with tempfile.TemporaryDirectory(prefix="tproxy-controller-test-") as tmp:
+            subprocess.run([
+                javac, "-encoding", "UTF-8", "-d", tmp,
+                str(ROOT / "controller-app/app/src/main/java/dev/tproxy/controller/ModeResult.java"),
+                str(ROOT / "tests/controller/ModeResultTest.java"),
+            ], check=True, capture_output=True, text=True)
+            run = subprocess.run([java, "-cp", tmp, "dev.tproxy.controller.ModeResultTest"], check=True, capture_output=True, text=True)
+            self.assertIn("ModeResultTest: 15 assertions passed", run.stdout)
 
     def test_controller_ui_uses_only_safe_backend_commands(self):
         java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")

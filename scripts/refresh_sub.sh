@@ -8,6 +8,14 @@ PROVIDERS="${*:-ovo mj}"
 [ -r "$SECRET_FILE" ] || { echo "missing $SECRET_FILE"; exit 1; }
 [ -x "$CURL_BIN" ] || { echo "curl unavailable"; exit 1; }
 SEC=$(cat "$SECRET_FILE")
+# Auth header lives only in a 600 config file; curl argv contains the config
+# path, never the bearer token. Remove it on every exit path.
+umask 077
+AUTH_CFG="${SECRET_FILE%/*}/run/refresh-auth.$$.cfg"
+mkdir -p "${AUTH_CFG%/*}"
+printf 'header = "Authorization: Bearer %s"\n' "$SEC" > "$AUTH_CFG" || { echo "cannot write auth config"; exit 1; }
+chmod 600 "$AUTH_CFG"
+trap 'rm -f "$AUTH_CFG"' 0 1 2 15
 RC=0
 for PROVIDER in $PROVIDERS; do
   # Provider names become a URL path component: allow only a conservative
@@ -24,13 +32,12 @@ for PROVIDER in $PROVIDERS; do
     RC=1
     continue
   fi
-  # PUT is idempotent, so curl may safely retry timeouts/429/5xx. The API
-  # secret is passed via argv only to the local loopback curl process; it is
-  # never echoed or written to logs.
+  # PUT is idempotent, so curl may safely retry timeouts/429/5xx. Authentication
+  # is read from the private curl config file; the secret is never in argv.
   CODE=$("$CURL_BIN" -sS -o /dev/null -w '%{http_code}' \
     --connect-timeout 5 --max-time 40 \
     --retry 2 --retry-delay 2 --retry-connrefused \
-    -X PUT -H "Authorization: Bearer $SEC" \
+    --config "$AUTH_CFG" -X PUT \
     "$API/providers/proxies/$PROVIDER" 2>/dev/null)
   case "$CODE" in
     204|200) echo "OK: $PROVIDER refreshed (HTTP $CODE)";;
