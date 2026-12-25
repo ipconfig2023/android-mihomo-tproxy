@@ -92,9 +92,13 @@ redact_stream() {
   # start_mihomo(), never as a background invocation of this shell function.
   if [ -n "$BUSYBOX" ] && [ -x "$BUSYBOX" ] && [ -r "$MODDIR/redact.awk" ]; then
     "$BUSYBOX" awk -v secfile="$SECRET_FILE" -f "$MODDIR/redact.awk"
-  else
-    sed -E 's#(https?://[^/ "@]+)@#\1***@#g; s#(https?://[^?" ]+)\?[^" ]+#\1?***#g; s#(vless|vmess|ss|ssr|trojan|socks5?|socks4a?|hysteria2?|hy2|tuic|anytls|wireguard|wg)://[^" ]+#[REDACTED_URI]#g; s#(token|access_token|password|passwd|pwd|secret|key)=[^&" ]+#***#g; s#(client[-_]id|client[-_]secret|private[-_]key|pre[-_]shared[-_]key|auth[-_]str|obfs[-_]password|access[-_]key|secret[-_]key|api[-_]key|session[-_]token|credential|credentials|cookie|set-cookie)([[:space:]]*[:=][[:space:]]*)[^,}&" ]+#\1[REDACTED_FIELD]#g'
+    return $?
   fi
+  # Fail closed: the previous sed fallback could not guarantee literal
+  # redaction of a bare 32-hex Secret or every URI/vendor field. Never emit
+  # potentially unredacted logs when the real awk redactor is unavailable.
+  echo "log redactor unavailable (busybox/redact.awk); refusing output" >&2
+  return 1
 }
 
 redact_text() {

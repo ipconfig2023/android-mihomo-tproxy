@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,54 +64,161 @@ class RenderConfigTests(unittest.TestCase):
         rendered = (self.out / "runtime.yaml").read_text(encoding="utf-8")
         self.assertTrue(rendered.startswith("# tproxy-runtime: generated-by-render-config-v1\n"))
         cfg = yaml.safe_load(rendered)
-        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj"])
+        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "ovo_stable", "mj_stable", "ovo_ai", "mj_ai"])
         self.assertEqual({p["interval"] for p in cfg["proxy-providers"].values()}, {86400})
         self.assertEqual({p["proxy"] for p in cfg["proxy-providers"].values()}, {"DIRECT"})
-        self.assertEqual({p["health-check"]["enable"] for p in cfg["proxy-providers"].values()}, {True})
-        self.assertEqual({p["health-check"]["interval"] for p in cfg["proxy-providers"].values()}, {600})
+        for name in ("ovo", "mj"):
+            self.assertIs(cfg["proxy-providers"][name]["health-check"]["enable"], True)
+            self.assertEqual(cfg["proxy-providers"][name]["health-check"]["interval"], 600)
         self.assertIs(cfg["tun"]["enable"], False)
         self.assertEqual(cfg["tproxy-port"], 7893)
         self.assertEqual(cfg["mixed-port"], 7890)
         self.assertEqual(cfg["dns"]["listen"], "127.0.0.1:1053")
         self.assertEqual(cfg["external-controller"], "127.0.0.1:19093")
         self.assertEqual(cfg["mode"], "rule")
+        self.assertEqual(cfg["find-process-mode"], "off", "YAML must keep the string off, not boolean false")
         self.assertEqual(cfg["proxy-groups"][0]["proxies"][0], "♻️ 自动选择")
         self.assertEqual(set(cfg["proxy-groups"][0]["use"]), {"ovo", "mj"})
         groups = {g["name"]: g for g in cfg["proxy-groups"]}
-        self.assertEqual(groups["♻️ 自动选择"]["interval"], 600)
-        self.assertEqual(groups["♻️ 自动选择"]["tolerance"], 100)
-        self.assertIs(groups["♻️ 自动选择"]["lazy"], False)
-        self.assertEqual(groups["♻️ 自动选择"]["url"], "https://www.google.com/generate_204")
-        self.assertIn("新加坡1X-Reality", groups["♻️ 自动选择"]["filter"])
-        self.assertNotIn("HY2", groups["♻️ 自动选择"]["filter"])
+        auto = groups["♻️ 自动选择"]
+        self.assertEqual(auto["type"], "fallback")
+        self.assertEqual(auto["use"], ["ovo_stable", "mj_stable", "ovo", "mj"])
+        self.assertNotIn("filter", auto, "filtering belongs to provider clones so unfiltered fallback is always present")
+        self.assertEqual(auto["interval"], 600)
+        self.assertIs(auto["lazy"], False)
+        self.assertEqual(auto["url"], "https://www.google.com/generate_204")
         self.assertEqual(groups["🚥 故障转移"]["interval"], 300)
         self.assertIs(groups["🚥 故障转移"]["lazy"], True)
         self.assertEqual(groups["🎛 负载均衡"]["interval"], 900)
         self.assertIs(groups["🎛 负载均衡"]["lazy"], True)
         ai = groups["🤖 人工智能"]
-        self.assertEqual(ai["type"], "select")
-        self.assertEqual(ai["use"], ["ovo"])
-        self.assertEqual(ai["filter"], "^新加坡1X-Reality$")
-        self.assertIn("新加坡", ai["filter"])
-        self.assertNotIn("香港", ai["filter"])
-        self.assertNotIn("HK", ai["filter"])
+        self.assertEqual(ai["type"], "fallback")
+        self.assertEqual(ai["use"], ["ovo_ai", "mj_ai", "ovo", "mj"])
+        self.assertNotIn("filter", ai)
+        self.assertEqual(ai["interval"], 600)
+        self.assertIs(ai["lazy"], False)
+        # Filters must be broad/generic, containing neither complete author
+        # node names nor an airport-specific exact match.
+        providers = cfg["proxy-providers"]
+        stable_patterns = [providers[n]["filter"] for n in ("ovo_stable", "mj_stable")]
+        ai_patterns = [providers[n]["filter"] for n in ("ovo_ai", "mj_ai")]
+        for pattern in stable_patterns + ai_patterns:
+            for personal_name in ("新加坡1X-Reality", "香港WAP-优化", "美国LA-优化-GPT", "英国-优化-GPT"):
+                self.assertNotIn(personal_name, pattern)
+        for pattern in ai_patterns:
+            for region in ("新加坡", "日本", "台湾", "美国", "英国", "德国", "加拿大", "韩国", "SG", "JP", "US", "UK"):
+                self.assertIn(region, pattern)
+            for forbidden in ("香港", "HK", "HY2"):
+                self.assertNotIn(forbidden, pattern)
+        for pattern in stable_patterns + ai_patterns:
+            for keyword in ("优化", "GPT", "Reality", "Vless", "Vmess"):
+                self.assertIn(keyword, pattern)
         secret = (self.out / "secret").read_text(encoding="utf-8")
         self.assertEqual(len(secret), 32)
         self.assertEqual(cfg["secret"], secret)
+
+    @unittest.skipIf(yaml is None, "PyYAML not installed")
+    def test_generic_filters_match_other_airports_and_empty_falls_back(self):
+        template = yaml.safe_load((ROOT / "config/runtime.example.yaml").read_text(encoding="utf-8"))
+        groups = {g["name"]: g for g in template["proxy-groups"]}
+        providers = template["proxy-providers"]
+        stable_rx = [re.compile(providers[n]["filter"]) for n in ("ovo_stable", "mj_stable")]
+        ai_rx = [re.compile(providers[n]["filter"]) for n in ("ovo_ai", "mj_ai")]
+        # Names deliberately unlike the author's providers.
+        generic_matches = ["东京-优化", "US-Seattle-Reality", "伦敦-Vless", "GPT-新加坡", "SG-Trojan"]
+        for name in generic_matches:
+            for rx in stable_rx:
+                self.assertIsNotNone(rx.search(name), name)
+        for name in ("新加坡-优化-GPT", "日本JP-Reality", "US-LA-优化", "伦敦-Vless", "GPT-新加坡"):
+            for rx in ai_rx:
+                self.assertIsNotNone(rx.search(name), name)
+        # Different naming with no stable keyword matches nothing; the outer
+        # fallback groups guarantee a route through the main pools.
+        unrelated = ["RandomNode-01", "香港HK-HY2", "新加坡SG-HY2", "日本JP-A", "AnyTLS-Unknown"]
+        self.assertTrue(all(rx.search(n) is None for rx in stable_rx for n in unrelated))
+        self.assertTrue(all(rx.search(n) is None for rx in ai_rx for n in unrelated))
+        self.assertEqual(groups["♻️ 自动选择"]["type"], "fallback")
+        self.assertEqual(groups["♻️ 自动选择"]["use"][-2:], ["ovo", "mj"])
+        self.assertEqual(groups["🤖 人工智能"]["type"], "fallback")
+        self.assertEqual(groups["🤖 人工智能"]["use"][-2:], ["ovo", "mj"])
+        # Provider-level filters on optional clones keep original ovo/mj
+        # unfiltered, so both fallback groups always include the main pool.
+        self.assertEqual(providers["ovo_stable"]["url"], "__SUBSCRIPTION_URL__")
+        self.assertEqual(providers["ovo_ai"]["url"], "__SUBSCRIPTION_URL__")
+        self.assertEqual(providers["mj_stable"]["url"], "__SUBSCRIPTION_URL_2__")
+        self.assertEqual(providers["mj_ai"]["url"], "__SUBSCRIPTION_URL_2__")
+        # No group reference cycles (walking nested groups must terminate).
+        def visit(name, stack):
+            self.assertNotIn(name, stack, "group reference cycle: " + " -> ".join(stack + [name]))
+            group = groups.get(name)
+            if not group:
+                return
+            for child in group.get("proxies", []):
+                if isinstance(child, str) and child in groups:
+                    visit(child, stack + [name])
+        for name in groups:
+            visit(name, [])
 
     @unittest.skipIf(yaml is None, "PyYAML not installed")
     def test_second_provider_optional(self):
         r = self.render("--subscription-url", "https://a.example/sub?token=DUMMY_A")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         cfg = yaml.safe_load((self.out / "runtime.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(list(cfg["proxy-providers"]), ["ovo"])
+        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "ovo_stable", "ovo_ai"])
         for group in cfg["proxy-groups"]:
-            self.assertNotIn("mj", group.get("use", []))
+            self.assertTrue(all(not name.startswith("mj") for name in group.get("use", [])))
+        self.assertEqual(cfg["proxy-groups"][0]["use"], ["ovo"])
+        self.assertEqual(cfg["proxy-groups"][1]["use"], ["ovo_stable", "ovo"])
 
     def test_placeholder_rejected(self):
         r = self.render("--subscription-url", "https://your-airport.example/sub?token=YOUR_SUBSCRIPTION_TOKEN")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("placeholder", r.stdout + r.stderr)
+
+    def test_malformed_subscription_urls_rejected_without_echoing_token(self):
+        bad_urls = [
+            "https:///sub?token=TOP_SECRET",
+            "https://?token=TOP_SECRET",
+            "https://:443/sub?token=TOP_SECRET",
+            "https://exa mple.com/sub?token=TOP_SECRET",
+            "https://example.com/\tsub?token=TOP_SECRET",
+            " https://example.com/sub?token=TOP_SECRET",
+            "https://example.com/sub?token=TOP_SECRET\n",
+            "https://exa\x1bmple.com/sub?token=TOP_SECRET",
+            "https://example.com\\@evil.example/sub?token=TOP_SECRET",
+            "https://-bad.example/sub?token=TOP_SECRET",
+            "https://bad-.example/sub?token=TOP_SECRET",
+            "https://bad..example/sub?token=TOP_SECRET",
+            "https://bad_host.example/sub?token=TOP_SECRET",
+            "https://127.0.0.999/sub?token=TOP_SECRET",
+            "https://example.com:abc/sub?token=TOP_SECRET",
+            "https://example.com:70000/sub?token=TOP_SECRET",
+            "https://example.com:0/sub?token=TOP_SECRET",
+            "https://example.com:/sub?token=TOP_SECRET",
+            "https://[::1/sub?token=TOP_SECRET",
+            "https://user:pass@example.com/sub?token=TOP_SECRET",
+            "ftp://example.com/sub?token=TOP_SECRET",
+            "https://example.com/\u200bsub?token=TOP_SECRET",
+        ]
+        for bad in bad_urls:
+            with self.subTest(url=repr(bad)):
+                r = self.render("--subscription-url", bad)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertFalse((self.out / "runtime.yaml").exists())
+                self.assertNotIn("TOP_SECRET", r.stdout + r.stderr)
+
+    def test_valid_hostname_ipv4_ipv6_and_explicit_port_accepted(self):
+        for good in (
+            "https://sub.example.com:8443/path?token=DUMMY",
+            "https://127.0.0.1:8443/path?token=DUMMY",
+            "https://[::1]:8443/path?token=DUMMY",
+            "https://xn--r8jz45g.xn--zckzah/path?token=DUMMY",
+        ):
+            with self.subTest(url=good):
+                r = self.render("--subscription-url", good)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("DUMMY", r.stdout + r.stderr)
+                (self.out / "runtime.yaml").unlink()
 
     def test_api_secret_must_be_32_hex_characters(self):
         base = ("--subscription-url", "https://a.example/sub?token=DUMMY_A")
@@ -242,6 +350,21 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn('"ok":true,"exitCode":0', ctl)
         self.assertIn('"ok":false,"exitCode":%d', ctl)
         self.assertIn("Enumerating validated directory IDs", ctl)
+
+    def test_save_profiles_is_removed(self):
+        ctl = self.read("module/ctl.sh")
+        self.assertNotIn("save-profiles)", ctl)
+        self.assertNotIn("save-profiles|", ctl)
+        self.assertNotIn("index.json.tmp", ctl)
+        self.assertIn("Do not return index.json", ctl)
+
+    def test_log_redactor_fails_closed_without_busybox(self):
+        lib = self.read("module/lib.sh")
+        fn = lib[lib.index("redact_stream()"):lib.index("redact_text()")]
+        self.assertIn("refusing output", fn)
+        self.assertIn("return 1", fn)
+        self.assertNotIn("sed -E", fn)
+        self.assertIn("return $?", fn)
 
     def test_controller_exemption_merges_new_and_legacy_packages(self):
         lib = self.read("module/lib.sh")

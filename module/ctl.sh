@@ -382,13 +382,6 @@ case "$cmd" in
     done
     printf ']\n'
     ;;
-  save-profiles)
-    tmp="$PROFILES_DIR/index.json.tmp.$$"
-    cat > "$tmp" || exit 1
-    chmod 600 "$tmp"
-    mv "$tmp" "$PROFILES_DIR/index.json" || exit 1
-    echo "OK"
-    ;;
   commit-profile)
     pid="$1"
     token="$2"
@@ -547,7 +540,7 @@ case "$cmd" in
     printf '{"uuid":"%s","bytes":%d,"sha256":"%s"}\n' "$uuid" "$bytes" "$digest"
     ;;
   *)
-    echo "Usage: ctl.sh {status|ui-status|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
+    echo "Usage: ctl.sh {status|ui-status|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
     exit 2
     ;;
 esac

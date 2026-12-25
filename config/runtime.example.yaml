@@ -19,7 +19,7 @@ external-controller: 127.0.0.1:19093
 secret: "__API_SECRET__"
 unified-delay: true
 tcp-concurrent: true
-find-process-mode: off
+find-process-mode: "off"   # quote: unquoted YAML 1.1 off becomes boolean false
 keep-alive-interval: 15
 keep-alive-idle: 15
 disable-keep-alive: false
@@ -102,27 +102,81 @@ proxy-providers:
       interval: 600
     exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
 
+  # Filtered provider clones. Keeping filtering at provider level (instead of a
+  # group filter that may yield mihomo's synthetic COMPATIBLE node) lets a
+  # fallback group list preferred nodes first and the unfiltered main providers
+  # last. If a filter matches nothing, the group still contains ovo/mj below
+  # and therefore falls back to the normal main node pool.
+  ovo_stable:
+    type: http
+    url: "__SUBSCRIPTION_URL__"
+    interval: 86400
+    path: ./ovo_stable_provider.yaml
+    proxy: DIRECT
+    header:
+      User-Agent:
+        - "clash.meta/1.19.35"
+    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
+    filter: "(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)"
+
+  mj_stable:
+    type: http
+    url: "__SUBSCRIPTION_URL_2__"
+    interval: 86400
+    path: ./mj_stable_provider.yaml
+    proxy: DIRECT
+    header:
+      User-Agent:
+        - "clash.meta/1.19.35"
+    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
+    filter: "(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)"
+
+  ovo_ai:
+    type: http
+    url: "__SUBSCRIPTION_URL__"
+    interval: 86400
+    path: ./ovo_ai_provider.yaml
+    proxy: DIRECT
+    header:
+      User-Agent:
+        - "clash.meta/1.19.35"
+    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
+    filter: "(?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))"
+
+  mj_ai:
+    type: http
+    url: "__SUBSCRIPTION_URL_2__"
+    interval: 86400
+    path: ./mj_ai_provider.yaml
+    proxy: DIRECT
+    header:
+      User-Agent:
+        - "clash.meta/1.19.35"
+    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
+    filter: "(?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))"
+
 # Groups reference only stable group names plus provider nodes via "use".
 # They stay valid when an airport renames, adds or removes nodes.
 proxy-groups:
-  # First entry is the default on a fresh cache. It delegates to the URLTest
-  # group, which picks the lowest-latency healthy node across all providers.
+  # First entry is the default on a fresh cache. It delegates to the automatic
+  # group, which picks the lowest-latency healthy node across both providers.
   - name: "🔰 节点选择"
     type: select
     proxies: ["♻️ 自动选择", "🚥 故障转移", "🎯 全球直连", "🎛 负载均衡"]
     use: [ovo, mj]
 
-  # Health-checked automatic selection / failover across both pools.
+  # Main automatic fallback. The first two providers are filtered clones that
+  # contribute generic stable-keyword nodes first. The original unfiltered
+  # ovo/mj providers are always appended last, so an empty stable filter (for
+  # example a different airport using unknown naming) still has every main
+  # provider node available. Filtering happens at provider level, avoiding a
+  # group filter's synthetic COMPATIBLE node when nothing matches.
   - name: "♻️ 自动选择"
-    type: url-test
+    type: fallback
     url: https://www.google.com/generate_204
     interval: 600
-    tolerance: 100
     lazy: false
-    # Curated TCP nodes from both providers. Hysteria2/QUIC nodes were observed
-    # to pass cached health checks while carrying no downlink on this device.
-    filter: "^(新加坡1X-Reality|日本1X-Reality|台湾1X-Reality|香港WAP-优化|香港-优化|美国LA-优化-GPT|英国-优化-GPT|日本-优化)$"
-    use: [ovo, mj]
+    use: [ovo_stable, mj_stable, ovo, mj]
 
   - name: "🎯 全球直连"
     type: select
@@ -144,13 +198,17 @@ proxy-groups:
     strategy: consistent-hashing
     use: [ovo, mj]
 
+  # ChatGPT/OpenAI entry. The first two AI-filtered provider clones contribute
+  # broad supported-region + stable-keyword nodes first; the unfiltered main
+  # ovo/mj pools are appended last as an always-present fallback. If the AI
+  # filter matches nothing, this group therefore uses the ordinary main pool
+  # rather than an empty group or a direct COMPATIBLE placeholder.
   - name: "🤖 人工智能"
-    # OpenAI rejects Hong Kong and the fastest main-auto result is often HK or
-    # an unreliable HY2 node. Pin AI traffic to a verified Singapore node from
-    # OVO (confirmed: ChatGPT HTTP 200, OpenAI API HTTP 401 without auth).
-    type: select
-    use: [ovo]
-    filter: "^新加坡1X-Reality$"
+    type: fallback
+    url: https://www.google.com/generate_204
+    interval: 600
+    lazy: false
+    use: [ovo_ai, mj_ai, ovo, mj]
 
   - name: "📲 电报消息"
     type: select

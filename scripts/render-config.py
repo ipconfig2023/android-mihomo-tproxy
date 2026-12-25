@@ -15,11 +15,14 @@ listed in .gitignore; keep it that way.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import re
 import secrets
 import sys
+import unicodedata
 from pathlib import Path
+from urllib.parse import urlsplit
 
 try:
     import yaml
@@ -30,17 +33,66 @@ PLACEHOLDERS = ("your-airport.example", "YOUR_SUBSCRIPTION_TOKEN", "__SUBSCRIPTI
 RUNTIME_MARKER = "# tproxy-runtime: generated-by-render-config-v1"
 
 
+def _valid_hostname(host: str) -> bool:
+    """Accept an IP literal or a conservative DNS hostname (IDNA allowed)."""
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        return False
+    if len(ascii_host) > 253:
+        return False
+    ascii_host = ascii_host[:-1] if ascii_host.endswith(".") else ascii_host
+    if not ascii_host:
+        return False
+    labels = ascii_host.split(".")
+    if all(label.isdigit() for label in labels):
+        return False
+    for label in labels:
+        if not (1 <= len(label) <= 63):
+            return False
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label):
+            return False
+    return True
+
+
 def validate_url(value: str, label: str, allow_http: bool = False) -> str:
-    url = value.strip()
-    if not url:
+    if not value:
         sys.exit(f"Missing {label}")
-    if not url.startswith(("https://", "http://")):
+    if value != value.strip():
+        sys.exit(f"{label} contains leading/trailing whitespace")
+    for ch in value:
+        if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
+            sys.exit(f"{label} contains whitespace or control characters")
+    if "\\" in value:
+        sys.exit(f"{label} contains a backslash")
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        port = parts.port
+    except ValueError as exc:
+        sys.exit(f"{label} is not a valid URL: {exc}")
+    if parts.scheme not in ("https", "http") or not parts.netloc:
         sys.exit(f"{label} must start with https:// or http://")
-    if url.startswith("http://") and not allow_http:
+    if parts.scheme == "http" and not allow_http:
         sys.exit(f"{label} must use HTTPS (subscription tokens must not travel in cleartext); --allow-http is an explicit local-testing escape hatch")
-    if any(marker in url for marker in PLACEHOLDERS):
+    if not host or not _valid_hostname(host):
+        sys.exit(f"{label} must contain a valid hostname or IP address")
+    if port is not None and not (1 <= port <= 65535):
+        sys.exit(f"{label} port must be between 1 and 65535")
+    if parts.netloc.endswith(":"):
+        sys.exit(f"{label} contains an empty port")
+    if parts.username is not None or parts.password is not None:
+        sys.exit(f"{label} must not embed credentials in the URL authority")
+    if any(marker in value for marker in PLACEHOLDERS):
         sys.exit(f"{label} still looks like a placeholder")
-    return url
+    return value
 
 
 def main() -> int:
@@ -86,16 +138,22 @@ def main() -> int:
 
     cfg["secret"] = api_secret
     providers = cfg["proxy-providers"]
-    providers["ovo"]["url"] = url
-    if url2:
-        providers["mj"]["url"] = url2
-        enabled = ["ovo", "mj"]
-    else:
-        providers.pop("mj")
-        for group in cfg["proxy-groups"]:
-            if "use" in group:
-                group["use"] = [name for name in group["use"] if name != "mj"]
-        enabled = ["ovo"]
+    for name, provider in providers.items():
+        if name.startswith("ovo"):
+            provider["url"] = url
+        elif name.startswith("mj"):
+            if url2:
+                provider["url"] = url2
+        else:
+            sys.exit(f"unexpected provider name in template: {name}")
+    if not url2:
+        for name in [n for n in providers if n.startswith("mj")]:
+            providers.pop(name)
+    enabled = ["ovo", "mj"] if url2 else ["ovo"]
+    existing_providers = set(providers)
+    for group in cfg["proxy-groups"]:
+        if "use" in group:
+            group["use"] = [name for name in group["use"] if name in existing_providers]
 
     # Hard checks so a template regression cannot silently point at a proxy
     # group (self-loop) or re-enable the Android VPN interface.

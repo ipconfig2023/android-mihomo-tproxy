@@ -111,7 +111,7 @@ python scripts/render-config.py \
 
 > **从 v2.1.0 升级到 v2.1.1：** 新模块只接受带 provenance 标记的渲染产物。请用新版 `render-config.py` 重新生成 `runtime.yaml` 与 `secret` 并同时覆盖手机上的两个文件（可传 `--secret` 沿用旧 secret，或使用新随机值），再 `ctl.sh reload`。旧版无标记的 runtime 会被 preflight 拒绝，这是有意的 fail-closed 行为。
 
-模板中的主选择默认是 `🔰 节点选择 → ♻️ 自动选择`（`url-test`，每 600 秒测 `https://www.google.com/generate_204`，`tolerance: 100`ms 防抖，`lazy: false` 保持主动测速）。实测本机网络上 Hysteria2/QUIC 节点会出现“缓存健康检查通过但连接无下行”的情况，因此自动组用 `filter` 只保留两份 provider 中已验证可用的 TCP 节点（新加坡/日本/台湾/美国/香港等共 8 个）；provider 自身健康检查仍每 600 秒；未选用的故障转移组 interval 300 秒、负载均衡组 900 秒，均 `lazy: true`。订阅共 57 个真实节点，自动组在其中受过滤的子集里选择最低延迟存活节点。
+模板不再写死作者当前订阅的完整节点名。主自动链路是 `🔰 节点选择 → ♻️ 自动选择`，其中 `♻️ 自动选择` 是 `fallback` 组，按顺序 `use: [ovo_stable, mj_stable, ovo, mj]`：前两个是按通用关键词 `优化/GPT/Reality/专线/Vless/Vmess/Trojan/Shadowsocks/WireGuard` 宽泛过滤的 provider 副本，后两个是始终存在、无名称过滤的主 provider。过滤放在 provider 级别而不是组 `filter`，因为真机同版本 mihomo 对空组过滤会合成一个 `COMPATIBLE` 直连占位节点，使外层 fallback 误以为可用；provider 副本匹配为空时贡献 0 个节点，组仍保留原始 `ovo/mj` 全部节点，实测自动回退到主节点池。interval 600 秒、`lazy: false`。provider 自身健康检查仍每 600 秒；未选用的故障转移组 interval 300 秒、负载均衡组 900 秒，均 `lazy: true`。兼容任意机场命名。
 
 > 订阅返回完整的 Clash 配置也能直接作为 provider：mihomo 会读取其中的 `proxies` 列表。实测一个订阅原始 43 条，剔除 2 条提示后剩 41 条；另一个原始 23 条，剔除 7 条后剩 16 条。
 
@@ -262,8 +262,8 @@ cd controller-app
 - 每个 provider `interval: 86400`：每天重新拉取；开机先使用本地缓存启动，后在后台按周期刷新。
 - 节点列表来自各机场的 `proxies`；缓存文件 `profiles/main/workdir/ovo_provider.yaml`、`mj_provider.yaml` 含节点密码，权限 600，不可提交或外传。
 - 手动刷新走 mihomo API `PUT /providers/proxies/<name>`，不断网、不重启内核。某机场临时返回 503 时，该 provider 保留上次缓存节点，其它 provider 不受影响，后续周期继续重试。
-- 主选择是 `♻️ 自动选择`（`url-test`，600 秒间隔，100ms tolerance 防抖）：节点挂掉后下一轮健康检查自动切换，不依赖固定新加坡/香港等地区；小幅延迟抖动不会频繁切换出口。
-- **ChatGPT / OpenAI** 走 `🤖 人工智能` 专用 `select` 组：`use: [ovo]` + `filter: "^新加坡1X-Reality$"`，固定到已验证的新加坡 Vless 节点。OpenAI 不支持香港，而主自动组曾选中不稳定的 HY2；独立固定到新加坡后真机验证 `chatgpt.com` 返回 HTTP 200、`api.openai.com` 未带令牌返回 HTTP 401（说明已到达 OpenAI API，不是地区拒绝）。该组只有一个候选节点，不含香港/HY2；若机场改名或节点下线，需要改模板中的 filter 或手动选择其它受支持节点。
+- 主选择是 `♻️ 自动选择`（`fallback`）：先尝试宽泛稳定关键词 provider 副本 `ovo_stable/mj_stable`，再使用始终存在的原始 `ovo/mj` 主节点池；不依赖作者个人节点名称。官方 mihomo v1.19.35 实际运行中把所有副本过滤设为不匹配后，副本节点数均为0，主组自动选中原始池节点、共57个候选且无 `COMPATIBLE`。
+- **ChatGPT / OpenAI** 走 `🤖 人工智能`（`fallback`），顺序 `use: [ovo_ai, mj_ai, ovo, mj]`：前两个 provider 副本用通用地区词（新加坡/日本/台湾/美国/英国/德国/荷兰/加拿大/法国/韩国/澳洲/印度/印尼/马来西亚/泰国/越南及 SG/JP/TW/US/UK/DE/NL/CA/FR/KR/AU/IN/ID/MY/TH/VN 等）加稳定协议关键词宽泛匹配，排除香港/HY2 等不可用候选；后两个是原始主 provider 池，若 AI 副本为空或全部失效仍保有全部主节点，不会出现空组或 `COMPATIBLE`。官方 mihomo 实际运行已测 `chatgpt.com` HTTP 200、无令牌 OpenAI API HTTP 401；当前手机离线，仍运行上一版已验证 ChatGPT 的配置，待重连后部署本通用 provider 副本版本并做手机复测。
 - 订阅新增、删除或重命名节点后无需改配置；组只引用稳定组名并通过 `use` 自动纳入节点。
 - 订阅链接更换（token 重置）时：重新执行第 2、4 步渲染并覆盖 `runtime.yaml`，再 `ctl.sh reload`。
 
@@ -274,7 +274,8 @@ cd controller-app
 - `.gitignore` 只是防误提交，不是加密。推送前仍应运行密钥扫描（如 `gitleaks detect`）并检查 `git diff --cached`。
 - 若订阅 token 曾出现在截图、日志、公开仓库或聊天记录中，去机场面板重置订阅 token，然后重新渲染部署。
 - `render-config.py` 生成的 API secret 只用于本机 `127.0.0.1:19093` 控制接口。`ctl.sh status` 的 JSON **不包含 secret**（只有 `apiSecretConfigured` 布尔值）。受限 `ctl.sh api` 只保留 `version`（重新投影为 `{"version":语义版本,"meta":bool}` 两个白名单字段）、`close-connections`（无 body）和 `refresh <provider>`（无 body）；`rules/connections/configs/proxies/providers` 原始透传全部移除。返回值不是对原始 JSON 做黑名单替换，而是严格字段白名单或完全丢弃 body，因此自定义认证字段和 `vless://` 等 URI 也没有输出面。所有经 loopback curl 的认证都写入 600 权限的临时 `--config` 文件，argv 中只有配置路径，调用后立即删除；`refresh_sub.sh` 同样使用临时 config 和 trap 清理。
-- `read-profile`、`read-cmfa` 只返回 `{profile/kind|uuid, bytes, sha256}` 元数据，不再输出任何 YAML 内容；`get-profiles` 只枚举校验过的 profile 目录 ID；`test-config` 只返回 `{"ok":bool,"exitCode":n}`，mihomo 的原始错误文本不会回显。`redact_config_output` 已移除，结构化输出不依赖正则黑名单。自由文本日志仍由 `redact.awk` 脱敏，并新增整段清除 `vless/vmess/ss/ssr/trojan/socks/hysteria/hy2/tuic/anytls/wireguard` URI、任意带 userinfo 的 URI，以及 `client-id/client-secret/private-key/api-key/cookie/...` 等自定义认证字段。
+- `read-profile`、`read-cmfa` 只返回 `{profile/kind|uuid, bytes, sha256}` 元数据，不再输出任何 YAML 内容；`get-profiles` 只枚举校验过的 profile 目录 ID；`save-profiles` 已完全删除，不再接受或写入任意 `index.json`；`test-config` 只返回 `{"ok":bool,"exitCode":n}`，mihomo 的原始错误文本不会回显。`redact_config_output` 已移除，结构化输出不依赖正则黑名单。自由文本日志只由 `redact.awk` 处理；若 BusyBox 或 redactor 文件不可用，`redact_stream` **fail-closed 拒绝输出并返回非零**，不再降级到不完整的 sed 规则。`redact.awk` 整段清除 `vless/vmess/ss/ssr/trojan/socks/hysteria/hy2/tuic/anytls/wireguard` URI、任意带 userinfo 的 URI，以及 `client-id/client-secret/private-key/api-key/cookie/...` 等自定义认证字段。
+- `render-config.py` 使用 `urllib.parse.urlsplit()` 严格校验订阅 URL：只允许 http/https，拒绝首尾/嵌入空白、控制字符、格式字符、反斜杠、空主机、非法 hostname/端口、0/越界端口、authority 中嵌入账号密码；主机必须是合法 IP 或逐标签合法的 DNS/IDNA 名。错误信息不回显含 token 的原 URL。
 - 实际应用白名单能反映安装了哪些 App；本仓库的 `config/whitelist.conf.example` 只是通用示例。
 - 本方案解决“系统 VPN 标记 / tun 网卡 / DNS 特征”这类检测；root 本身是另一类检测面，需要 Shamiko、Zygisk 隐藏、Hide My Applist 等独立配置，本仓库不涉及。
 - 不要同时启动 FlClash 等基于 `VpnService` 的客户端；一旦它建立 VPN，系统会重新出现 VPN 网络与状态栏图标。
@@ -292,11 +293,11 @@ cd controller-app
 7. **IPv6/热点边界明确**：IPv4-only 拦截；白名单 App 的外部 IPv6 被 `ip6tables REJECT` 强制回落 IPv4，非白名单 IPv6 不变；不做 IPv6 代理；热点客户端流量不代理，状态 JSON 与文档明确标注。
 8. **启动/回滚/日志加固**：preflight 检查工具、`redact.awk`、状态、语义配置和 TPROXY 支持；任何启动/模式应用/规则失败都撤销半成品规则、停止进程并恢复 DNS；日志经外部 `redact.awk` 进程脱敏，API secret 用 `index()` 字面量替换而非正则；启动前等待 redactor 存活/归属健康检查，启动后再次确认，避免 FIFO 无 reader 阻塞；停止 redactor 前校验 `/proc/PID/cmdline` 归属，防止 PID 复用误杀；关闭继承锁 fd 防止 ctl 卡死。
 9. **工具链与测试**：`build_module.py` 对任何 mihomo 版本都要求 SHA-256（仅内置 v1.19.35，其他版本必须 `--sha256`）；`render-config.py` 默认 HTTPS-only；`refresh_sub.sh` 校验 provider 标识并加连接/总超时与重试；新增 host 测试与 Python 测试。
-10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；分组只用稳定组名 + `use`；主选择默认指向 `♻️ 自动选择`，在过滤后的 8 个稳定 TCP 节点中自动选择；`🤖 人工智能` 单独固定到新加坡节点解决 ChatGPT 地区限制；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
+10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；主 provider 之外增加通用关键词过滤副本 `ovo_stable/mj_stable/ovo_ai/mj_ai`；主选择和 AI 选择都是 fallback，顺序为“过滤副本优先、原始主 provider 池兜底”，不再写死作者节点名，也不依赖可能产生 `COMPATIBLE` 的空组过滤；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
 
 ## 测试
 
-Python 工具链测试（需要 PyYAML；JDK 可用时还会编译并运行控制器 `ModeResult` 的 15 条 JVM 回归断言，当前共 23 项）：
+Python 工具链测试（需要 PyYAML；JDK 可用时还会编译并运行控制器 `ModeResult` 的 15 条 JVM 回归断言，当前共 28 项）：
 
 ```bash
 python -m unittest discover -s tests -p 'test_*.py' -v
@@ -308,7 +309,7 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 bash tests/host/run.sh
 ```
 
-覆盖：语义校验（tun/端口/DNS/监听地址/secret 错误）、UID 获取优先级与回退、新控制器与旧上游包 UID 合并并按 IPv4 mangle/DNS nat/IPv6 filter 三处豁免、Private DNS 备份/恢复/null 原值/写入失败回滚、白名单 IPv4/DNS 转发与 IPv6 REJECT 规则、状态 JSON 无 secret 与恶意 SSID 转义、日志脱敏（含 vless/vmess/ss/trojan/socks URI 与 client-id/client-secret/api-key 自定义字段）、严格 API 字段投影、curl 认证 config 600 权限与 argv 无 Secret、临时文件清理、配置读取仅元数据、test-config 成功/失败不回显原始错误、PROXY_MODE 热切换与失败回滚、runtime.yaml 保持不变、重载、代理进程 SIGKILL 后 watchdog 恢复、stop 恢复设置、TERM trap 清理、uninstall 清理、启动/模式/规则失败回滚、refresh 私有认证配置/参数校验/超时/重试、UI 后端 off/global/whitelist 与白名单 stdin 保存。另有 `ModeResultTest` 覆盖关闭代理成功后不应误报失败、whitelist/global 成功/失败边界。真机专项可在设备重连后按 [docs/ROUTING.md](docs/ROUTING.md) 复核。
+覆盖：语义校验（tun/端口/DNS/监听地址/secret 错误）、通用地区/协议过滤在其他机场命名上的匹配与空匹配 fallback 结构、组引用无环、畸形订阅 URL（空主机/空白/控制符/反斜杠/非法端口/非法标签/userinfo）不泄露 token、UID 获取优先级与回退、新控制器与旧上游包 UID 合并并按 IPv4 mangle/DNS nat/IPv6 filter 三处豁免、Private DNS 备份/恢复/null 原值/写入失败回滚、白名单 IPv4/DNS 转发与 IPv6 REJECT 规则、状态 JSON 无 secret 与恶意 SSID 转义、日志脱敏（含 vless/vmess/ss/trojan/socks URI 与 client-id/client-secret/api-key 自定义字段）、BusyBox/redactor 缺失时 fail-closed 无输出、严格 API 字段投影、curl 认证 config 600 权限与 argv 无 Secret、临时文件清理、配置读取仅元数据、save-profiles 已删除且不修改 index.json、test-config 成功/失败不回显原始错误、PROXY_MODE 热切换与失败回滚、runtime.yaml 保持不变、重载、代理进程 SIGKILL 后 watchdog 恢复、stop 恢复设置、TERM trap 清理、uninstall 清理、启动/模式/规则失败回滚、refresh 私有认证配置/参数校验/超时/重试、UI 后端 off/global/whitelist 与白名单 stdin 保存。另有 `ModeResultTest` 覆盖关闭代理成功后不应误报失败、whitelist/global 成功/失败边界。真机专项可在设备重连后按 [docs/ROUTING.md](docs/ROUTING.md) 复核。
 
 ## 许可
 

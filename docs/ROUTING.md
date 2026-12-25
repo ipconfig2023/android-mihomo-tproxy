@@ -120,33 +120,47 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 🔰 节点选择 = ♻️ 自动选择
 ```
 
-`♻️ 自动选择` 是 `url-test` 组：每 600 秒访问 `https://www.google.com/generate_204`，在两份 provider 的受过滤节点中选择延迟最低的存活节点；`tolerance: 100`ms 避免毫秒级抖动导致频繁换节点，`lazy: false` 保证即使没有新流量也按周期主动测速。过滤正则为：
+模板不依赖任何作者当前订阅的完整节点名称，也不使用 group 级 `filter` 来构造可能为空的子组。mihomo v1.19.35 的实际行为是：`url-test/fallback` 组过滤结果为空时会合成名为 `COMPATIBLE` 的占位代理，外层 fallback 会误判它可用，从而绕过真正的主池兜底。最终方案是在 provider 层过滤并复制出节点视图：
 
 ```text
-^(新加坡1X-Reality|日本1X-Reality|台湾1X-Reality|香港WAP-优化|香港-优化|美国LA-优化-GPT|英国-优化-GPT|日本-优化)$
+# 原始主 provider：不设 filter，始终保底
+ovo / mj  use by main fallback
+
+# 通用稳定关键词 provider 副本（同订阅 URL，独立缓存路径）
+ovo_stable / mj_stable
+  filter=(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)
+
+# 通用 AI 地区+关键词 provider 副本
+ovo_ai / mj_ai  见下节
+
+# 主自动组：过滤副本优先，原始主池永远最后兜底
+♻️ 自动选择  type=fallback  use=[ovo_stable, mj_stable, ovo, mj]
+  url=https://www.google.com/generate_204  interval=600  lazy=false
 ```
 
-只保留这 8 个 TCP 节点（OVO Vless + MJ Vmess）的原因：真机重载后 Hysteria2/QUIC 节点出现 `alive=true delay=73ms` 但活动连接只有上行、下行一直为 0，`curl -x 127.0.0.1:7890` 访问 gstatic/ChatGPT 超时；过滤掉 HY2 后，`新加坡1X-Reality` 实测 Google 204、YouTube/api.ipify/Cloudflare 200；自动组随后正常选回该节点。未选用的 `🚥 故障转移` interval 300 秒、`🎛 负载均衡` interval 900 秒，均 `lazy: true`，只在被使用时才测速。主选择持久化的是“自动选择组”这个名字，因此：
+所有 provider 仍 `interval: 86400`、`proxy: DIRECT`，默认剔除伪节点；副本共享同一订阅 URL 但路径独立，因此每个机场每天会多拉取两次订阅（稳定副本与 AI 副本各一次）。真机发现 Hysteria2/QUIC 节点可能 `alive=true delay=73ms` 但无下行，因此稳定副本只贡献带稳定关键词的节点；若换机场后名称完全不同，副本过滤结果为0个节点，但主组仍包含原始 `ovo/mj` 的全部节点，fallback 自动使用它们。WSL 官方 mihomo v1.19.35 实测：正常过滤时主组选中 `日本-优化`（来自稳定副本），AI 组选中 UK Reality 节点，ChatGPT HTTP 200/OpenAI API 401；把所有副本 filter 改成不存在名称后，四个副本 provider 均为0，主组与 AI 组仍各有57个原始候选，选中原始池节点且 `all` 中无 `COMPATIBLE`。未选用的 `🚥 故障转移` interval 300 秒、`🎛 负载均衡` interval 900 秒，均 `lazy: true`。主选择持久化的是“自动选择组”这个名字，因此：
 
-- 正常时在过滤后的稳定节点中选择最低延迟节点；
-- 某节点失效后，下一轮健康检查自动换到其它存活节点；
-- 某个机场整体不可用时，另一机场节点仍在池内。
+- 正常时按 `use` 顺序优先尝试稳定副本中的存活节点；
+- 某节点失效后 fallback 在同一顺序列表中继续尝试其它节点；
+- 过滤副本为空、全部失效或某个机场不可用时，仍会落到原始 `ovo/mj` 主节点池。
 
-新订阅节点名称若不在正则内不会自动加入，需要确认协议可靠性后更新 filter。provider 自身 `health-check` 仍使用 gstatic，只用于 UI/状态参考，不决定主自动组的过滤池。
+`tests/test_tooling.py` 用与作者订阅不同的虚构名称（东京-优化、US-Seattle-Reality、伦敦-Vless、GPT-新加坡等）验证宽泛匹配，并用 RandomNode/香港HK-HY2/新加坡SG-HY2/AnyTLS-Unknown 验证不匹配；同时校验主 provider 无 filter、副本 URL 继承输入、fallback `use` 顺序以原始主池结尾、单 provider 模式移除所有 `mj*` 副本及组引用无环。完整模板通过官方 mihomo v1.19.35 `-t` 与实际启动/API 校验。
 
 ### ChatGPT / OpenAI 为什么要绕过香港节点
 
 OpenAI 不支持香港地区，访问 `chatgpt.com`、`api.openai.com` 等域名时可能直接返回地区不可用或拒绝服务。主自动组按延迟选择，而香港节点往往最快，因此不能让 `🤖 人工智能` 继续继承 `🔰 节点选择`。
 
-模板将 `🤖 人工智能` 设为独立的 `select` 组，只从 OVO provider 取名称完全匹配 `^新加坡1X-Reality$` 的一个节点：
+`🤖 人工智能` 同样使用 provider 副本，不写死任何完整节点名，也不使用可能产生 `COMPATIBLE` 的空组过滤：
 
 ```text
-type: select
-use: [ovo]
-filter: "^新加坡1X-Reality$"
+ovo_ai / mj_ai  provider 级 filter（同一个 URL，各自独立 path）
+  filter=(?i)((支持地区词).*(稳定关键词)|(稳定关键词).*(支持地区词))
+
+🤖 人工智能  type=fallback  use=[ovo_ai, mj_ai, ovo, mj]
+  url=https://www.google.com/generate_204  interval=600  lazy=false
 ```
 
-该组不包含香港或 HY2，且只有一个候选项，因此 `🤖 人工智能` 稳定指向新加坡节点，不受主组测速/切换影响。真机实测（通过 mihomo 混合端口）：`https://chatgpt.com/` HTTP 200，`https://api.openai.com/v1/models` HTTP 401（未认证时的正常 API 响应，证明请求已抵达 OpenAI，而不是地区拒绝）。若该节点改名或下线，需修改 filter 或切到其它受支持节点，并在真机重新验证。
+支持地区词包括新加坡/狮城、日本/东京/大阪、台湾/台北、美国/洛杉矶/圣何塞/纽约/西雅图、英国/伦敦、德国/法兰克福、荷兰/阿姆斯特丹、加拿大/多伦多/温哥华、法国/巴黎、韩国/首尔、澳洲/澳大利亚/悉尼、新西兰、印度、印尼、马来西亚、泰国、越南，以及 SG/JP/TW/US/UK/GB/DE/NL/CA/FR/KR/AU/NZ/IN/ID/MY/TH/VN；稳定关键词与主稳定副本一致。地区词与关键词顺序都接受（`新加坡-优化-GPT` 与 `GPT-新加坡` 均可匹配），香港/HK 不在地区列表中，HY2/AnyTLS 因不含稳定关键词也不在 AI 副本候选中（原始主池作为最后兜底时仍可能包含它们，这是明确的可达性优先降级）。WSL 实际运行 AI 副本贡献33个候选，`ovo_stable` 首次拉取曾 TLS 超时但 `mj_stable/mj_ai/ovo_ai` 正常，fallback 仍选中 UK Reality 并成功访问 ChatGPT/OpenAI。若所有 AI 副本为空或全部失效，后两项原始 `ovo/mj` 自动接管，等价于主组全量兜底；不会出现空组或直连 `COMPATIBLE`。此前固定节点真机版本已实测 ChatGPT 200/OpenAI401；通用副本版本已在 WSL 官方同版本实测 200/401，手机当前离线，待重连部署后再做真机复测。
 
 ### 控制器 UI 的三种模式
 
@@ -178,6 +192,7 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 - `raw.yaml` 是用户/订阅层的源配置，不被运行脚本改写。`runtime.yaml` 接受由 `render-config.py` 在 profile 提交阶段生成的独立运行配置：生成文件首行带 provenance 标记 `# tproxy-runtime: generated-by-render-config-v1`，设备端校验器缺少该标记就拒绝启动/提交。手写或第三方的复杂 YAML 不会被当作受支持的 runtime；Python 渲染阶段已用 PyYAML 完整解析/序列化，设备端 AWK 校验只是针对固定字段的 fail-closed 第二道防线。**该标记只是格式/来源约定，不是密码学签名或防篡改证明**：拥有 root 的攻击者可以改文件并伪造注释。真正的防篡改需要独立密钥签名和安全存储，本模块不声称提供该能力；运行时文件权限 600、root-only 数据目录与 Magisk 模块签名才是当前信任边界。
 - `ctl.sh commit-profile` / `write-profile ... runtime` / `test-config` 都会调用 `validate_runtime_semantics`；`start_mihomo()` 启动前再用同一校验器检查，不通过就不会启动内核或修改 Private DNS。
 - 强制约束至少包括：`mode: rule`、`tproxy-port: 7893`、`mixed-port: 7890`、`port/socks-port/redir-port: 0`、`allow-lan: false`、`bind-address: 127.0.0.1`、`ipv6: false`、`external-controller: 127.0.0.1:19093`、`tun.enable: false`、`dns.enable: true`、`dns.ipv6: false`、`dns.listen: 127.0.0.1:1053`，以及 `secret` 必须为 **恰好 32 位十六进制** 且与设备 `/data/adb/tproxy_meta/secret` 一致。校验失败返回非零并给出具体字段。`render-config.py --secret` 同样只接受 32 位十六进制；默认随机生成同格式值。
+- `render-config.py` 用 `urllib.parse.urlsplit()` 严格校验 URL：scheme 仅 http/https；拒绝空/首尾空白、任意嵌入空白、控制/格式/代理字符、反斜杠；拒绝缺失/空主机、非法 DNS 标签（空标签、首尾连字符、下划线、非法 IP、全数字伪 IP）、空端口、非数字/越界/0 端口、authority 中的 userinfo 凭据。主机允许合法 IPv4/IPv6、ASCII DNS、IDNA 域名。错误只报告标签与原因，不回显含订阅 token 的 URL；畸形成功被拒绝后不产生 runtime/secret。
 - `service.sh` 与 `lib.sh` 不再用 `sed -i` 修改任何 `raw.yaml`/`runtime.yaml`。`ctl.sh set PROXY_MODE rule|global|direct` 保存 `state.conf` 后，若 mihomo 存活则通过带 Bearer secret 的 loopback API `PATCH /configs {"mode":"..."}` 即时切换；API 失败则把内存状态回滚为原值并返回错误。下次启动时按 `state.conf` 的 `PROXY_MODE` 对内核应用，运行文件保持原样。
 
 ## 状态、密钥与日志
@@ -185,8 +200,8 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 - `ctl.sh status` 的 JSON 不再包含 `secret` 字段；只报告 `apiSecretConfigured` 布尔值、端口、模式、接口、IPv6/热点策略等。状态文本用完整 JSON 字符串转义（反斜杠、引号、CR、LF、TAB 及控制字符），恶意 SSID/错误文本不会破坏 JSON。
 - `ctl.sh` 不提供返回 API secret 的命令。受限 `ctl.sh api` 只支持 `version`、`close-connections`（DELETE，无 body）、`refresh <provider>`（PUT，无 body）。`version` 由 AWK 提取版本串并校验字符集/长度后重新生成只含 `version`、`meta` 的对象；其它成功响应无论 body 内容都丢弃。`rules/connections/configs/proxies/providers` 均拒绝且不触发 curl。响应不是过滤原始 JSON，而是字段白名单重建，因此 `client-id/client-secret` 等自定义字段或 `vless://` URI 没有输出机会。
 - 所有 loopback API 认证由 `mihomo_curl_auth_config()` 写入 mode 600 的私有 `curl --config` 文件，curl argv 只有 `--config <path>`，不包含 Bearer Secret；`mihomo_api_request`、`mihomo_api_proxy` 返回前删除 config，`refresh_sub.sh` 用 `trap` 在退出/中断时删除。
-- `read-profile`、`read-cmfa` 只返回 `{profile,kind|uuid,bytes,sha256}` 元数据，绝不返回原始 YAML；`get-profiles` 只枚举校验后的 profile 目录 ID；`test-config` 只返回 `{"ok":bool,"exitCode":n}`，不转述 mihomo 错误文本。`commit-profile` 校验失败只给出通用错误，不打印原始配置或内核 stderr。`redact_config_output` 已删除，结构化输出不再依赖字段黑名单。
-- `module/redact.awk` 仅承担自由文本日志的纵深脱敏：URL query 整体替换、Bearer/Basic 凭证、本地 API secret 字面值；新增整段清除 `vless://`、`vmess://`、`ss://`、`ssr://`、`trojan://`、`socks5://`、`hysteria2://`、`hy2://`、`tuic://`、`anytls://`、`wireguard://`/`wg://` 及任意带 userinfo 的 URI，并清除 JSON/YAML/query 形式的 `client-id/client-secret/private-key/pre-shared-key/auth-str/obfs-password/access-key/secret-key/api-key/session-token/credential/cookie` 等厂商认证字段。Secret 通过 `index()` 字面量替换。mihomo 的 stdout/stderr 经 FIFO 交给独立 awk 进程；daemon.log、last_error、`ctl logs` 共用该规则，旧日志下次启动先清洗。
+- `read-profile`、`read-cmfa` 只返回 `{profile,kind|uuid,bytes,sha256}` 元数据，绝不返回原始 YAML；`get-profiles` 只枚举校验后的 profile 目录 ID；`save-profiles` 命令及任意 `index.json` 写入逻辑已删除，调用返回 usage 错误且不修改文件；`test-config` 只返回 `{"ok":bool,"exitCode":n}`，不转述 mihomo 错误文本。`commit-profile` 校验失败只给出通用错误，不打印原始配置或内核 stderr。`redact_config_output` 已删除，结构化输出不再依赖字段黑名单。
+- `module/redact.awk` 仅承担自由文本日志的纵深脱敏：URL query 整体替换、Bearer/Basic 凭证、本地 API secret 字面值；整段清除 `vless://`、`vmess://`、`ss://`、`ssr://`、`trojan://`、`socks5://`、`hysteria2://`、`hy2://`、`tuic://`、`anytls://`、`wireguard://`/`wg://` 及任意带 userinfo 的 URI，并清除 JSON/YAML/query 形式的 `client-id/client-secret/private-key/pre-shared-key/auth-str/obfs-password/access-key/secret-key/api-key/session-token/credential/cookie` 等厂商认证字段。Secret 通过 `index()` 字面量替换。mihomo 的 stdout/stderr 经 FIFO 交给独立 awk 进程；daemon.log、last_error、`ctl logs` 共用该规则，旧日志下次启动先清洗。若 `BUSYBOX` 不存在/不可执行或 `redact.awk` 不可读，`redact_stream` 不输出任何原始文本、返回非零并向 stderr 报 `refusing output`；旧的不完整 sed 降级规则已完全移除，`ctl logs`/`redact_text`/`sanitize_log_file` 都不能绕过该 fail-closed 行为。
 - 日志器是外部进程启动并显式关闭锁 fd，防止后台 shell 函数继承 `op.lock`/`daemon.lock` 导致 ctl/卸载卡死。启动 mihomo 前先等待 redactor 健康检查通过（进程存活且 `/proc/PID/cmdline` 含本模块的 `redact.awk` 路径并经过短暂稳定期）；redactor 启动失败时立即中止，避免 mihomo 阻塞在 FIFO 打开上。mihomo 监听端口就绪后还会再次确认 redactor 存活，若期间退出则回滚启动。停止时同样先校验 cmdline 归属，绝不根据 PID 文件里的裸数字 kill 可能复用的无关 PID。PID 归属检查先读取 `/proc/PID/stat`，僵尸/死亡状态直接拒绝，避免在部分 Android 内核上读取僵尸 cmdline 阻塞（真机回归曾触发并已修复）。
 
 ## 启动、回滚与卸载

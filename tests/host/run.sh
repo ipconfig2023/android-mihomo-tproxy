@@ -241,6 +241,16 @@ assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "reda
 [ ! -e "$DATA/run/mihomo.log.fifo" ] || fail "FIFO left behind after redactor failure"
 pass "dead FIFO reader aborts startup without blocking or leaking state"
 
+echo "[3c] log redactor unavailable: fail closed, never emit raw logs"
+if out=$(printf 'secret: %s\nvless://11111111-2222-3333-4444-555555555555:P@ssw0rd-UUID@example.invalid:443\n' "$SECRET" | TPROXY_BUSYBOX=/nonexistent/redactor /bin/sh -c '. "$1/lib.sh"; redact_stream' sh "$MOD" 2>"$ROOT/redactor-unavailable.err"); then
+  fail "redact_stream succeeded without BusyBox"
+fi
+assert_eq "$out" "" "unavailable redactor must not emit stdout"
+grep -Fq 'refusing output' "$ROOT/redactor-unavailable.err" || fail "missing fail-closed diagnostic"
+out=$(TPROXY_BUSYBOX=/nonexistent/redactor /bin/sh "$MOD/ctl.sh" logs 2>/dev/null || true)
+case "$out" in *"$SECRET"*|*'vless://'*|*'P@ssw0rd-UUID'*) fail "ctl logs emitted raw content without redactor";; esac
+pass "missing BusyBox/redactor refuses output (no sed fallback, no Secret leak)"
+
 echo "[4] daemon lifecycle, rules, status JSON, hot mode change, crash recovery"
 write_state 1 rule
 set_dns_original
@@ -354,6 +364,11 @@ EOF
 cat > "$DATA/profiles/index.json" <<EOF
 [{"id":"main","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","secret":"$SECRET"}]
 EOF
+index_before=$(sha256sum "$DATA/profiles/index.json" | awk '{print $1}')
+if printf '%s\n' '[{"id":"evil","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","password":"P@ssw0rd-UUID"}]' | /bin/sh "$MOD/ctl.sh" save-profiles >/dev/null 2>&1; then
+  fail "removed save-profiles still accepted arbitrary index.json"
+fi
+assert_eq "$(sha256sum "$DATA/profiles/index.json" | awk '{print $1}')" "$index_before" "rejected save-profiles must not modify index.json"
 profile_out=$(/bin/sh "$MOD/ctl.sh" read-profile main raw)
 printf '%s' "$profile_out" | python3 -c 'import json,sys,re; d=json.load(sys.stdin); assert set(d)=={"profile","kind","bytes","sha256"}; assert d["profile"]=="main" and d["kind"]=="raw" and isinstance(d["bytes"],int) and re.fullmatch(r"[0-9a-f]{64}",d["sha256"])' || fail "read-profile raw is not metadata-only"
 assert_no_sensitive "read-profile raw metadata" "$profile_out"
