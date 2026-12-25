@@ -503,4 +503,50 @@ if out=$(MOCK_CURL_CODE=503 TPROXY_CURL="$ROOT/mockbin/curl" /bin/sh "$REPO/scri
 printf '%s' "$out" | grep -Fq "FAILED: mj (HTTP 503)" || fail "503 diagnostic"
 pass "provider validation, connect/max timeouts, retries and failure reporting"
 
+echo "[8] controller UI backend: fast status, mode switch, whitelist save"
+write_state 1 rule
+set_dns_original
+reset_runtime_files
+: > "$LOG"
+/bin/sh "$MOD/service.sh" manual >"$ROOT/daemon-ui.out" 2>&1 &
+SVC_PID=$!
+for i in $(seq 1 120); do [ "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" = "active" ] && break; sleep 0.1; done
+assert_eq "$(cat "$DATA/run/runtime.state" 2>/dev/null || true)" "active" "UI daemon active"
+ui=$(/bin/sh "$MOD/ctl.sh" ui-status)
+assert_no_sensitive "ctl ui-status" "$ui"
+printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="whitelist" and d["enabled"] is True and d["runtimeState"]=="active" and d["mihomoRunning"] is True and d["rulesIntact"] is True and d["whitelistCount"]==3; assert "secret" not in d'
+
+NEWLIST='com.android.chrome
+org.telegram.messenger
+com.openai.chatgpt
+'
+ui=$(printf '%s' "$NEWLIST" | /bin/sh "$MOD/ctl.sh" ui-set-whitelist)
+printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="whitelist" and d["runtimeState"]=="active" and d["whitelistCount"]==3 and d["rulesIntact"] is True'
+grep -Fxq 'com.openai.chatgpt' "$DATA/whitelist.conf" || fail "UI whitelist save did not add ChatGPT"
+if grep -Fxq 'com.google.android.gms' "$DATA/whitelist.conf"; then fail "UI whitelist save did not remove unchecked GMS"; fi
+pass "ui-status fast JSON and ui-set-whitelist stdin save"
+
+ui=$(/bin/sh "$MOD/ctl.sh" mode global)
+printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="global" and d["enabled"] is True and d["proxyMode"]=="global" and d["appMode"]=="all" and d["runtimeState"]=="active" and d["rulesIntact"] is True'
+grep -Fq -- "-X PUT" "$LOG" || fail "global mode did not select GLOBAL group via PUT"
+grep -Fq "/proxies/GLOBAL" "$LOG" || fail "global mode missing GLOBAL path"
+grep -Fq '{"name":"🔰 节点选择"}' "$LOG" || fail "global mode did not bind GLOBAL to the stable auto selector"
+pass "mode global uses GLOBAL→节点选择→自动选择 and reports active"
+
+ui=$(/bin/sh "$MOD/ctl.sh" mode off)
+printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="off" and d["enabled"] is False and d["runtimeState"]=="stopped" and d["mihomoRunning"] is False'
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "mode off restores Private DNS"
+[ ! -e "$DATA/private_dns.backup" ] || fail "mode off left DNS backup"
+pass "mode off disables proxy and restores DNS"
+
+ui=$(/bin/sh "$MOD/ctl.sh" mode whitelist)
+printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="whitelist" and d["enabled"] is True and d["runtimeState"]=="active" and d["rulesIntact"] is True and d["whitelistCount"]==3'
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "off" "mode whitelist reapplies DNS off"
+[ -f "$DATA/private_dns.backup" ] || fail "mode whitelist missing DNS backup"
+kill -TERM "$(cat "$DATA/run/daemon.pid")"
+wait "$SVC_PID" || true
+SVC_PID=""
+assert_eq "$(cat "$SETTINGS_DIR/global_private_dns_mode")" "opportunistic" "UI test daemon cleanup restored DNS"
+pass "mode whitelist restores active per-app proxy; daemon cleanup"
+
 echo "ALL HOST TESTS PASSED"

@@ -41,3 +41,11 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Android controller build outputs / machine-specific SDK path
+local.properties
+.gradle/
+controller-app/app/build/
+controller-app/build/
+*.iml
+.idea/

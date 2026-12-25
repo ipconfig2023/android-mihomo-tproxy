@@ -57,6 +57,8 @@ mihomo 自身：uid 0 / gid 23333，iptables 按 gid 豁免，节点/订阅/DoH 
 │  └─ refresh_sub.sh             # 手机上手动立即刷新全部/指定 provider
 ├─ docs/
 │  └─ ROUTING.md                 # 分流、DNS、节点池、自动故障切换详解
+├─ controller-app/               # 原生 Android 控制器（纯 Java，无 AndroidX/第三方依赖）
+│  └─ app/src/main/java/dev/tproxy/controller/MainActivity.java
 ├─ tests/
 │  ├─ host/run.sh                # 隔离的 shell 生命周期/安全回归测试（WSL/Linux）
 │  └─ test_tooling.py            # Python 构建/渲染脚本测试
@@ -209,12 +211,57 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 
 日志：`/data/adb/tproxy_meta/run/daemon.log`、`mihomo.log`、`last_error`。
 
+### Android 控制器 UI
+
+`dist/TProxyController-v1.0.0.apk` 是原生控制台（包名 `dev.tproxy.controller`，minSdk 26，targetSdk 35，约 24 KB，本地 debug 证书签名，仅侧载）。界面为深色卡片式单屏：
+
+```text
+┌────────────────────────────────────────────┐
+│ ⚡ TProxy 控制台                ● 运行中    │
+│   mihomo · Root 本地控制                   │
+│                                            │
+│ ┌ 关闭代理 ┐ ┌ 分应用代理 ┐ ┌ 全局代理 ┐   │
+│ │ 直连网络 │ │ 仅白名单  │ │ 所有应用  │   │
+│ └──────────┘ └───────────┘ └───────────┘   │
+│ 分应用代理运行中 · 白名单 99 个应用        │
+│                                            │
+│ 应用代理白名单                   已选 99   │
+│ 分应用代理模式下仅勾选的应用进入代理…      │
+│ [ 搜索应用名或包名        ] [✓] 仅看已选   │
+│ ┌────────────────────────────────────────┐ │
+│ │ [icon] ChatGPT        com.openai... [✓]│ │
+│ │ [icon] Chrome         com.android... [✓]│ │
+│ │ [icon] 微信           com.tencent... [ ]│ │
+│ │                 …                      │ │
+│ └────────────────────────────────────────┘ │
+│ ● 有未保存更改   [全选可见][清空可见][保存并应用] │
+└────────────────────────────────────────────┘
+```
+
+- **关闭代理**：`ctl.sh mode off`，停止 mihomo、撤掉 iptables/ip rule、恢复 Private DNS 原值；其它 App 直连。
+- **分应用代理**：`ctl.sh mode whitelist`，`ENABLED=1 + APP_MODE=whitelist + PROXY_MODE=rule`，只有白名单 UID 进入 mihomo，未勾选 App 完全绕过。
+- **全局代理**：`ctl.sh mode global`，`ENABLED=1 + APP_MODE=all + PROXY_MODE=global`；先通过本机认证 API 把内置 `GLOBAL` 组绑定到 `🔰 节点选择 → ♻️ 自动选择`，再切换 global 模式，因此所有普通应用都走当前选中的代理出口。mihomo 自身、VPN App 等既有豁免仍保留。
+- **白名单直接编辑**：后台用 PackageManager 读取已安装应用（含系统 App），显示图标、名称、包名并支持搜索和「仅看已选」；勾选/取消只改本地待保存状态，点击「保存并应用」才通过 stdin 写入 `ctl.sh ui-set-whitelist`，避免每点一次都重装规则。保存后立即重新计算 UID 规则；在全局/关闭模式下保存只更新白名单，不改变当前模式。
+- **快速状态**：`ctl.sh ui-status` 只读 state.conf/PID/文件计数，不调用 `cmd package list/query-services`，UI 打开和切换后的状态读取不等同于慢速完整 `status`。所有返回值不含 API Secret。
+- **权限**：App 只调用 `su -c sh /data/adb/modules/tproxy_meta/ctl.sh …`，不读取/保存 mihomo Secret，不直接访问订阅 URL。首次使用由 Magisk/KernelSU 弹出 Root 授权；`QUERY_ALL_PACKAGES` 仅用于在白名单编辑器显示全部已安装应用。
+
+构建（需要 JDK 17+、Android SDK Platform 35、Build-Tools 35.0.1；本仓库不提交本机 `local.properties`）：
+
+```sh
+cd controller-app
+./gradlew assembleRelease   # 或 Windows: gradle.bat assembleRelease
+# 输出 app/build/outputs/apk/release/app-release.apk
+```
+
+当前 APK 位于仓库 Releases 的 `v1.0.0-controller` 资产中，也可在本地 `dist/TProxyController-v1.0.0.apk` 找到（`dist/` 被 git 忽略）。
+
 ### 订阅更新与节点失效
 
 - 每个 provider `interval: 86400`：每天重新拉取；开机先使用本地缓存启动，后在后台按周期刷新。
 - 节点列表来自各机场的 `proxies`；缓存文件 `profiles/main/workdir/ovo_provider.yaml`、`mj_provider.yaml` 含节点密码，权限 600，不可提交或外传。
 - 手动刷新走 mihomo API `PUT /providers/proxies/<name>`，不断网、不重启内核。某机场临时返回 503 时，该 provider 保留上次缓存节点，其它 provider 不受影响，后续周期继续重试。
 - 主选择是 `♻️ 自动选择`（`url-test`，600 秒间隔，100ms tolerance 防抖）：节点挂掉后下一轮健康检查自动切换，不依赖固定新加坡/香港等地区；小幅延迟抖动不会频繁切换出口。
+- **ChatGPT / OpenAI** 走 `🤖 人工智能` 专用 `url-test` 组：只从节点名包含 `新加坡|日本|台湾|美国|US|英国|德国|荷兰|加拿大|法国|韩国|SG|JP|TW|印尼|马来西亚` 等受支持地区的 provider 节点中选择，自动排除香港/HK 节点。OpenAI 不支持香港地区；即使主自动选择选中了延迟更低的香港节点，`chatgpt.com/openai.com` 规则仍会走 `🤖 人工智能` 的受支持地区节点。若你的机场使用其它命名，请同步修改模板中的 `filter`。
 - 订阅新增、删除或重命名节点后无需改配置；组只引用稳定组名并通过 `use` 自动纳入节点。
 - 订阅链接更换（token 重置）时：重新执行第 2、4 步渲染并覆盖 `runtime.yaml`，再 `ctl.sh reload`。
 

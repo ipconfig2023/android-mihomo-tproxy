@@ -771,6 +771,12 @@ mihomo_api_request() {
 
 mihomo_set_mode() {
   case "$1" in rule|global|direct) ;; *) return 1;; esac
+  if [ "$1" = "global" ]; then
+    # mihomo global mode routes through its built-in GLOBAL selector. Point
+    # that selector at our stable auto group so "全局代理" still uses the
+    # dual-provider URLTest/failover choice instead of an arbitrary first node.
+    mihomo_api_request PUT /proxies/GLOBAL "{\"name\":\"🔰 节点选择\"}" || return 1
+  fi
   mihomo_api_request PATCH /configs "{\"mode\":\"$1\"}"
 }
 

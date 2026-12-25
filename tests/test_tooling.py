@@ -83,6 +83,13 @@ class RenderConfigTests(unittest.TestCase):
         self.assertIs(groups["🚥 故障转移"]["lazy"], True)
         self.assertEqual(groups["🎛 负载均衡"]["interval"], 900)
         self.assertIs(groups["🎛 负载均衡"]["lazy"], True)
+        ai = groups["🤖 人工智能"]
+        self.assertEqual(ai["type"], "url-test")
+        self.assertEqual(ai["interval"], 600)
+        self.assertIn("新加坡", ai["filter"])
+        self.assertIn("日本", ai["filter"])
+        self.assertNotIn("香港", ai["filter"])
+        self.assertNotIn("HK", ai["filter"])
         secret = (self.out / "secret").read_text(encoding="utf-8")
         self.assertEqual(len(secret), 32)
         self.assertEqual(cfg["secret"], secret)
@@ -221,6 +228,21 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("redact_config_output < \"$f\"", ctl)
         self.assertIn("redact_stream < \"$PROFILES_DIR/index.json\"", ctl)
         self.assertIn("redact_config_output < \"$RUNDIR/test.out\"", ctl)
+
+    def test_controller_ui_uses_only_safe_backend_commands(self):
+        java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")
+        for command in ("ui-status", "get-packages whitelist", "ui-set-whitelist", "mode "):
+            self.assertIn(command, java)
+        self.assertNotIn("get-api-secret", java)
+        self.assertNotIn("/configs", java)
+        self.assertNotIn("/proxies", java)
+        self.assertIn("searchInput", java)
+        self.assertIn("onlySelectedBox", java)
+        ctl = self.read("module/ctl.sh")
+        for command in ("ui-status)", "mode)", "ui-set-whitelist)"):
+            self.assertIn(command, ctl)
+        lib = self.read("module/lib.sh")
+        self.assertIn("/proxies/GLOBAL", lib)
 
 
 if __name__ == "__main__":

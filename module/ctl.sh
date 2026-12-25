@@ -89,6 +89,42 @@ cmd_status() {
     "$(json_escape "$lerr")"
 }
 
+# Fast JSON status for the controller UI. It deliberately avoids PackageManager
+# scans (cmd package list/query-services) so opening the UI does not take 10s
+# and does not trigger extra binder work. Secrets are never included.
+cmd_ui_status() {
+  load_state
+  rstate=$(cat "$RUNTIME_STATEFILE" 2>/dev/null || echo "stopped")
+  mrun=false
+  is_mihomo_running && mrun=true
+  drun=false
+  daemon_running && drun=true
+  rintact=false
+  rules_intact && rintact=true
+  wlcnt=$(awk '!/^[[:space:]]*(#|$)/{c++} END{print c+0}' "$WHITELIST_CONF" 2>/dev/null || echo 0)
+  mode=off
+  if [ "$ENABLED" = "1" ]; then
+    if [ "$APP_MODE" = "whitelist" ] && [ "$PROXY_MODE" = "rule" ]; then
+      mode=whitelist
+    elif [ "$APP_MODE" = "all" ] && [ "$PROXY_MODE" = "global" ]; then
+      mode=global
+    else
+      mode=custom
+    fi
+  fi
+  pdns=false
+  private_dns_snapshot_valid && pdns=true
+  lerr=$(cat "$LAST_ERRFILE" 2>/dev/null)
+  printf '{"runtimeState":"%s","enabled":%s,"mode":"%s","proxyMode":"%s","appMode":"%s","mihomoRunning":%s,"daemonRunning":%s,"rulesIntact":%s,"whitelistCount":%d,"privateDnsBackedUp":%s,"lastError":"%s"}\n' \
+    "$(json_escape "$rstate")" \
+    "$([ "$ENABLED" = "1" ] && echo true || echo false)" \
+    "$(json_escape "$mode")" \
+    "$(json_escape "$PROXY_MODE")" \
+    "$(json_escape "$APP_MODE")" \
+    "$mrun" "$drun" "$rintact" "$wlcnt" "$pdns" \
+    "$(json_escape "$lerr")"
+}
+
 ensure_daemon_alive() {
   daemon_running && return 0
   nohup /system/bin/sh "$MODDIR/service.sh" manual </dev/null >/dev/null 2>&1 &
@@ -104,6 +140,50 @@ shift || true
 case "$cmd" in
   status)
     cmd_status
+    ;;
+  ui-status)
+    cmd_ui_status
+    ;;
+  mode)
+    target_mode="$1"
+    case "$target_mode" in off|whitelist|global) ;; *) echo "Usage: ctl.sh mode off|whitelist|global" >&2; exit 2;; esac
+    lock_acquire || exit 1
+    load_state
+    case "$target_mode" in
+      off)
+        ENABLED=0
+        ;;
+      whitelist)
+        ENABLED=1
+        APP_MODE=whitelist
+        PROXY_MODE=rule
+        ;;
+      global)
+        ENABLED=1
+        APP_MODE=all
+        PROXY_MODE=global
+        ;;
+    esac
+    save_state || { lock_release; exit 1; }
+    reconcile 1
+    rc=$?
+    lock_release
+    ensure_daemon_alive
+    cmd_ui_status
+    exit "$rc"
+    ;;
+  ui-set-whitelist)
+    lock_acquire || exit 1
+    tmp="${WHITELIST_CONF}.ui.tmp.$$"
+    cat > "$tmp" || { lock_release; exit 1; }
+    chmod 600 "$tmp"
+    mv "$tmp" "$WHITELIST_CONF" || { rm -f "$tmp"; lock_release; exit 1; }
+    reconcile 0
+    rc=$?
+    lock_release
+    ensure_daemon_alive
+    cmd_ui_status
+    exit "$rc"
     ;;
   start)
     lock_acquire || exit 1
@@ -449,7 +529,7 @@ case "$cmd" in
     [ -f "$f" ] && redact_config_output < "$f" || exit 1
     ;;
   *)
-    echo "Usage: ctl.sh {status|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|set-packages|logs|list-cmfa|read-cmfa}" >&2
+    echo "Usage: ctl.sh {status|ui-status|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|save-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
     exit 2
     ;;
 esac

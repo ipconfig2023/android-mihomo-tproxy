@@ -1,6 +1,6 @@
 id=tproxy_meta
 name=TProxy Meta (Root Transparent Proxy)
-version=2.1.3
-versionCode=213
+version=2.2.0
+versionCode=220
 author=IGNGserver
 description=Hardened root mihomo TPROXY daemon (no Android VPN slot/tun). Whitelist-first app routing, IPv4-only interception with explicit IPv6 block for proxied apps, reversible Private DNS custody, validated generated runtime configs. Hotspot clients are not proxied.

@@ -129,6 +129,28 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 
 自动选择成员的判定不依赖某个固定地区；如果需要指定地区，可把 `🔰 节点选择` 切换为具体节点，但会失去自动故障切换。
 
+### ChatGPT / OpenAI 为什么要绕过香港节点
+
+OpenAI 不支持香港地区，访问 `chatgpt.com`、`api.openai.com` 等域名时可能直接返回地区不可用或拒绝服务。主自动组按延迟选择，而香港节点往往最快，因此不能让 `🤖 人工智能` 继续继承 `🔰 节点选择`。
+
+模板将 `🤖 人工智能` 设为独立的 `url-test` 组（600 秒、100ms tolerance、`lazy: false`），仍从两个 provider 取节点，但用 `filter` 只纳入受支持地区：
+
+```text
+新加坡|日本|台湾|美国|US|UK|英国|德国|DE|荷兰|NL|加拿大|CA|法国|FR|韩国|KR|SG|JP|TW|印尼|马来西亚
+```
+
+香港/HK 节点不会进入该组；主组照常可以选择香港，而 ChatGPT 规则流量会落到新加坡/日本/美国等节点。修改节点命名或加入新机场时，需确认名称能匹配该正则。若所选地区节点仍被 OpenAI 风控，可在 API `/proxies/🤖 人工智能` 临时指定其它受支持节点，或把 `type` 改回 `select` 手工固定，但这会失去 AI 组的自动故障切换。
+
+### 控制器 UI 的三种模式
+
+| UI 选择 | state.conf | 流量行为 |
+|---|---|---|
+| 关闭代理 | `ENABLED=0` | `ctl.sh mode off` 停止 daemon 的代理状态、撤掉规则、恢复原 Private DNS，所有 App 直连 |
+| 分应用代理 | `ENABLED=1`, `APP_MODE=whitelist`, `PROXY_MODE=rule` | 仅白名单 UID 打 mark 进入 mihomo，未勾选 App 绕过；规则内国内 DIRECT、国外走自动选择 |
+| 全局代理 | `ENABLED=1`, `APP_MODE=all`, `PROXY_MODE=global` | 所有普通 App 进入 mihomo 的 global 模式；启动时先将内置 `GLOBAL` 选择器绑定到 `🔰 节点选择`（其指向自动选择组），避免 global 模式落到未预期的任意节点 |
+
+白名单由 UI 直接写入 `whitelist.conf`，调用 `ctl.sh ui-set-whitelist` 后立即重算规则；`ctl.sh ui-status` 为界面提供不含 Secret、无需 PackageManager 扫描的快速状态。所有模式操作仍经过 `op.lock` 与原有 reconcile/回滚逻辑。
+
 ### 手动刷新订阅
 
 ```sh
