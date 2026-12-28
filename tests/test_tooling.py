@@ -407,7 +407,7 @@ class StaticSecurityAssertions(unittest.TestCase):
 
     def test_controller_ui_uses_only_safe_backend_commands(self):
         java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")
-        for command in ("ui-status", "ui-nodes", "get-packages whitelist", "ui-set-whitelist", "mode "):
+        for command in ("ui-status", "ui-nodes", "airports-list", "airport-add", "airport-delete", "airport-refresh", "get-packages whitelist", "ui-set-whitelist", "mode "):
             self.assertIn(command, java)
         self.assertNotIn("get-api-secret", java)
         self.assertNotIn("/configs", java)
@@ -418,12 +418,77 @@ class StaticSecurityAssertions(unittest.TestCase):
         for command in ("ui-status)", "mode)", "ui-set-whitelist)"):
             self.assertIn(command, ctl)
         self.assertIn("ui-nodes)", ctl)
+        for command in ("airports-list)", "airport-add)", "airport-delete)", "airport-refresh)"):
+            self.assertIn(command, ctl)
+        self.assertIn('. "$MODDIR/airports.sh"', ctl)
         lib = self.read("module/lib.sh")
         self.assertIn("/proxies/GLOBAL", lib)
         self.assertIn("mihomo_nodes_snapshot()", lib)
         self.assertIn("nodes.awk", lib)
         for marker in ("showAllNodesDialog", "renderNodeCard", "全部节点", "当前节点", "delayColor", "region_of"):
             self.assertIn(marker, java + self.read("module/nodes.awk"))
+        for marker in ("showAirportsDialog", "showAddAirportDialog", "performAirportRefreshAll", "全部更新并检测", "订阅链接已隐藏"):
+            self.assertIn(marker, java)
+        # White + royal-blue theme regression markers.
+        for color in ("#F4F7FC", "#FFFFFF", "#1D4ED8", "#12213A", "#E3EDFF"):
+            self.assertIn(color, java)
+        theme = self.read("controller-app/app/src/main/res/values/styles.xml")
+        self.assertIn("Theme.Material.Light.NoActionBar", theme)
+        self.assertIn("windowLightStatusBar\">true", theme)
+
+    def test_airport_runtime_generator_supports_add_delete_and_keeps_original_fallback(self):
+        gawk = shutil.which("gawk")
+        if not gawk:
+            candidate = Path(r"C:\Program Files\Git\usr\bin\gawk.exe")
+            if candidate.is_file():
+                gawk = str(candidate)
+        if not gawk:
+            self.skipTest("gawk unavailable for runtime.awk test")
+        secret = "0123456789abcdef0123456789abcdef"
+        with tempfile.TemporaryDirectory(prefix="tproxy-airports-test-") as tmp:
+            reg = Path(tmp) / "airports.tsv"
+            reg.write_text(
+                "ovo\tOVO 机场\thttps://a.example/sub?token=DUMMY_A\n"
+                "mj\t魔戒机场\thttps://b.example/sub?token=DUMMY_B\n"
+                "air1\t新机场\thttps://c.example/sub?token=DUMMY_C\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [gawk, "-v", "secret=" + secret, "-f", str(ROOT / "module/runtime.awk"), str(reg), str(ROOT / "module/runtime.static.yaml")],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+        text = result.stdout
+        if yaml is None:
+            self.skipTest("PyYAML unavailable")
+        cfg = yaml.safe_load(text)
+        self.assertTrue(text.startswith("# tproxy-runtime: generated-by-render-config-v1\n"))
+        self.assertEqual(cfg["secret"], secret)
+        self.assertEqual(cfg["find-process-mode"], "off")
+        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "air1", "ovo_stable", "mj_stable", "air1_stable", "ovo_ai", "mj_ai", "air1_ai"])
+        groups = {g["name"]: g for g in cfg["proxy-groups"]}
+        self.assertEqual(groups["♻️ 自动选择"]["use"], ["ovo_stable", "mj_stable", "air1_stable", "ovo", "mj", "air1"])
+        self.assertEqual(groups["🤖 人工智能"]["use"], ["ovo_ai", "mj_ai", "air1_ai", "ovo", "mj", "air1"])
+        self.assertEqual(groups["🔰 节点选择"]["use"], ["ovo", "mj", "air1"])
+        self.assertEqual(cfg["proxy-providers"]["air1"]["url"], "https://c.example/sub?token=DUMMY_C")
+        self.assertEqual(cfg["proxy-providers"]["air1"]["path"], "./air1_provider.yaml")
+        # Removing an airport is just generating from a registry without it.
+        with tempfile.TemporaryDirectory(prefix="tproxy-airports-delete-") as tmp:
+            reg = Path(tmp) / "airports.tsv"
+            reg.write_text("ovo\tOVO 机场\thttps://a.example/sub?token=DUMMY_A\n", encoding="utf-8")
+            result2 = subprocess.run(
+                [gawk, "-v", "secret=" + secret, "-f", str(ROOT / "module/runtime.awk"), str(reg), str(ROOT / "module/runtime.static.yaml")],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+        cfg2 = yaml.safe_load(result2.stdout)
+        self.assertNotIn("mj", cfg2["proxy-providers"])
+        self.assertEqual(cfg2["proxy-groups"][1]["use"], ["ovo_stable", "ovo"])
+        self.assertEqual(cfg2["proxy-groups"][5]["use"], ["ovo_ai", "ovo"])
+        airports = self.read("module/airports.sh")
+        for marker in ("airport_add_from_stdin", "airport_delete", "airport_refresh", "airports_list_json"):
+            self.assertIn(marker, airports)
+        self.assertIn("airports_list_json", airports)
+        self.assertIn("URLs never leave this root-only file", airports)
+        self.assertIn("airports.rollback.$$", airports)
 
     def test_ui_nodes_parser_outputs_only_allowlisted_fields(self):
         gawk = shutil.which("gawk")

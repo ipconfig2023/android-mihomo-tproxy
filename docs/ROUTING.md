@@ -174,6 +174,14 @@ ovo_ai / mj_ai  provider 级 filter（同一个 URL，各自独立 path）
 
 控制器自身的网络流量必须绕过 TPROXY，否则全局模式下会把控制请求再次送进代理。`APP_PKGS` 默认为 `dev.tproxy.controller io.github.igngserver.tproxymeta`（可用 `TPROXY_APP_PKGS` 覆盖），`resolve_app_uids()` 逐个包查询 UID、忽略未安装包并去重；`OWN_UIDS` 参与规则哈希，并在 IPv4 mangle、DNS nat 重定向、IPv6 filter 三张表里逐个加入 `-m owner --uid-owner UID -j RETURN`。新控制器 UID 与旧上游包 UID 都受豁免，包名变更后新增或删除列表项会改变规则哈希并触发规则重装。
 
+### 动态机场订阅管理（v2.4.0）
+
+- 注册表 `/data/adb/tproxy_meta/airports.tsv`（mode 600）每行 `id<TAB>显示名称<TAB>https URL`；UI 只读取 `id/name`，订阅 URL 不返回界面、不出日志。首次使用时从现有 runtime 的 `ovo/mj` 原始 provider 自动迁移。
+- `ctl.sh airports-list` 返回 `{"airports":[{"id":"ovo","name":"..."}]}`；`airport-add` 从 stdin 读取名称和 URL，校验后分配 `air1` 等安全 ID，追加注册表并重建 runtime；`airport-delete <id>` 至少保留一个机场，成功后删除该 ID 的三份 provider 缓存；`airport-refresh <id>` 通过认证 API 依次 PUT 刷新 `<id>`、`<id>_stable`、`<id>_ai`，原始 provider 成功即订阅可用，返回 `ok/id/refreshed/total/full`。
+- `module/runtime.awk` 根据 `airports.tsv` 与 `module/runtime.static.yaml` 生成 runtime：每个机场产生原始 provider（含健康检查）、`_stable` 关键词副本、`_ai` 地区副本；自动组 `use` 为所有 `_stable` 按注册顺序后接所有原始 provider，AI 组为所有 `_ai` 后接所有原始 provider；其它选择组使用全部原始 provider。空注册表/渲染失败不会替换旧文件。
+- 新 runtime 先做设备语义校验与 `mihomo -t`，再原子替换 registry/runtime 并 `reconcile 1`；替换前备份当前 registry/runtime，内核启动失败时恢复两份备份并尝试重启旧配置。首次成功提交前保留 `runtime.pre-airports.bak`。
+- 控制器白底正蓝主题：背景 `#F4F7FC`、卡片/输入框白色、主色 `#1D4ED8`/`#2563EB`、主文字 `#12213A`、选中态 `#E8F1FF`、警告橙色、危险红色；状态栏/导航栏白底深色图标。
+
 ### 手动刷新订阅
 
 ```sh

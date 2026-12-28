@@ -1,0 +1,90 @@
+# tproxy-runtime: generated-by-render-config-v1
+mode: rule
+tproxy-port: 7893
+mixed-port: 7890
+port: 0
+socks-port: 0
+redir-port: 0
+allow-lan: false
+bind-address: 127.0.0.1
+authentication: []
+ipv6: false
+log-level: warning
+external-controller: 127.0.0.1:19093
+secret: __API_SECRET__
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: 'off'
+keep-alive-interval: 15
+keep-alive-idle: 15
+disable-keep-alive: false
+geodata-mode: false
+geo-auto-update: true
+geo-update-interval: 24
+global-ua: mihomo/1.19.35
+hosts: {}
+tun:
+  enable: false
+profile:
+  store-selected: true
+  store-fake-ip: false
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports:
+      - 80
+      - 8080-8880
+      override-destination: true
+    TLS:
+      ports:
+      - 443
+      - 8443
+      - 5228
+    QUIC:
+      ports:
+      - 443
+      - 8443
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: redir-host
+  use-hosts: true
+  respect-rules: true
+  default-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  proxy-server-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  direct-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  direct-nameserver-follow-policy: false
+  nameserver-policy:
+    geosite:cn,private:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+  - https://1.1.1.1/dns-query
+  - https://8.8.8.8/dns-query
+proxy-providers:
+# __TPROXY_PROVIDERS__
+proxy-groups:
+# __TPROXY_GROUPS__
+rules:
+- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+- IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+- IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+- IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+- DOMAIN-SUFFIX,local,DIRECT
+- DOMAIN-SUFFIX,lan,DIRECT
+- GEOSITE,private,DIRECT
+- GEOSITE,cn,DIRECT
+- GEOIP,CN,DIRECT
+- MATCH,🐟 漏网之鱼

@@ -13,7 +13,14 @@ END {
   parse_providers_document()
   if (GROUP_COUNT == 0 || NODE_COUNT == 0) exit 4
 
-  printf "{\"main\":%s,\"auto\":%s,\"ai\":%s,\"nodes\":[", route_json("🔰 节点选择"), route_json("♻️ 自动选择"), route_json("🤖 人工智能")
+  printf "{\"main\":%s,\"auto\":%s,\"ai\":%s,\"providers\":[", route_json("🔰 节点选择"), route_json("♻️ 自动选择"), route_json("🤖 人工智能")
+  psep = ""
+  for (i = 1; i <= PROVIDER_ORDER_COUNT; i++) {
+    p = PROVIDER_NAMES[i]
+    printf "%s{\"id\":\"%s\",\"count\":%d,\"alive\":%d}", psep, jesc(p), PROVIDER_COUNT[p], PROVIDER_ALIVE[p]
+    psep = ","
+  }
+  printf "],\"nodes\":["
   sep = ""
   for (i = 1; i <= NODE_COUNT; i++) {
     name = NODE_NAMES[i]; obj = NODE_ENTRY[name]; typ = get_str(obj, "type")
@@ -141,7 +148,7 @@ function parse_provider_map(   key, start, val) {
     skip_value(); val = substr(S, start, P - start)
     # Only HTTP subscription providers hold real proxy nodes. Compatible
     # providers represent proxy groups and are intentionally ignored.
-    if (val ~ /"vehicleType"[ \t\r\n]*:[ \t\r\n]*"HTTP"/) parse_provider_value(val)
+    if (val ~ /"vehicleType"[ \t\r\n]*:[ \t\r\n]*"HTTP"/) parse_provider_value(val, key)
     skip_ws()
     if (substr(S, P, 1) == ",") { P++; continue }
     if (substr(S, P, 1) == "}") { P++; return }
@@ -149,8 +156,9 @@ function parse_provider_map(   key, start, val) {
   }
 }
 
-function parse_provider_value(val,   saveS, saveP, saveN, key, c, start, obj, name, typ) {
+function parse_provider_value(val, pkey,   saveS, saveP, saveN, key, c, start, obj, name, typ, cnt, okcnt, delay) {
   saveS = S; saveP = P; saveN = N
+  cnt = 0; okcnt = 0
   S = val; N = length(S); P = 1
   skip_ws()
   if (substr(S, P, 1) != "{") { S = saveS; P = saveP; N = saveN; return }
@@ -169,6 +177,11 @@ function parse_provider_value(val,   saveS, saveP, saveN, key, c, start, obj, na
         if (c == "]") { P++; break }
         start = P; skip_value(); obj = substr(S, start, P - start)
         name = get_str(obj, "name"); typ = get_str(obj, "type")
+        if (is_node(typ)) {
+          cnt++
+          delay = get_delay(obj)
+          if (get_bool(obj, "alive") == "true" || delay > 0) okcnt++
+        }
         if (name != "" && is_node(typ) && !(name in NODE_ENTRY)) {
           NODE_COUNT++; NODE_NAMES[NODE_COUNT] = name; NODE_ENTRY[name] = obj
         }
@@ -183,6 +196,10 @@ function parse_provider_value(val,   saveS, saveP, saveN, key, c, start, obj, na
     if (c == "}") break
     break
   }
+  PROVIDER_ORDER_COUNT++
+  PROVIDER_NAMES[PROVIDER_ORDER_COUNT] = pkey
+  PROVIDER_COUNT[pkey] = cnt
+  PROVIDER_ALIVE[pkey] = okcnt
   S = saveS; P = saveP; N = saveN
 }
 

@@ -2,6 +2,7 @@
 # Synchronous control CLI for TProxy Meta (invoked by Android App via su -c)
 MODDIR=${0%/*}
 . "$MODDIR/lib.sh"
+. "$MODDIR/airports.sh"
 CMFA_DIR="${TPROXY_CMFA_DIR:-/data/user/0/com.github.metacubex.clash.meta/files/imported}"
 
 json_escape() {
@@ -149,6 +150,36 @@ case "$cmd" in
     # region, protocol, last latency, alive flag and all real proxy nodes.
     # Raw /proxies JSON and credentials never leave the parser.
     mihomo_nodes_snapshot
+    ;;
+  airports-list)
+    load_state
+    airports_list_json
+    ;;
+  airport-add)
+    lock_acquire || exit 1
+    load_state
+    rc=0
+    airport_add_from_stdin || rc=$?
+    lock_release
+    ensure_daemon_alive
+    exit "$rc"
+    ;;
+  airport-delete)
+    lock_acquire || exit 1
+    load_state
+    rc=0
+    airport_delete "$1" || rc=$?
+    lock_release
+    ensure_daemon_alive
+    exit "$rc"
+    ;;
+  airport-refresh)
+    lock_acquire || exit 1
+    load_state
+    rc=0
+    airport_refresh "$1" || rc=$?
+    lock_release
+    exit "$rc"
     ;;
   mode)
     target_mode="$1"
@@ -546,7 +577,7 @@ case "$cmd" in
     printf '{"uuid":"%s","bytes":%d,"sha256":"%s"}\n' "$uuid" "$bytes" "$digest"
     ;;
   *)
-    echo "Usage: ctl.sh {status|ui-status|ui-nodes|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
+    echo "Usage: ctl.sh {status|ui-status|ui-nodes|airports-list|airport-add|airport-delete|airport-refresh|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
     exit 2
     ;;
 esac

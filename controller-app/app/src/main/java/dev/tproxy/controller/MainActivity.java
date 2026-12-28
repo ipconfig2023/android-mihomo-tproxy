@@ -33,6 +33,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,9 +48,11 @@ import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,22 +68,23 @@ import java.util.concurrent.TimeUnit;
 public class MainActivity extends Activity {
     private static final String CTL = "sh /data/adb/modules/tproxy_meta/ctl.sh ";
 
-    private static final int BG = Color.parseColor("#0B1220");
-    private static final int CARD = Color.parseColor("#16243A");
-    private static final int CARD_DARK = Color.parseColor("#101B2D");
-    private static final int CARD_STROKE = Color.parseColor("#24364F");
-    private static final int INPUT = Color.parseColor("#13243A");
-    private static final int TEXT = Color.parseColor("#F3F7FB");
-    private static final int MUTED = Color.parseColor("#90A4BA");
-    private static final int ACCENT = Color.parseColor("#34D399");
-    private static final int ACCENT_DARK = Color.parseColor("#06281F");
-    private static final int ACCENT_BG = Color.parseColor("#143A32");
-    private static final int WARN = Color.parseColor("#FBBF24");
-    private static final int DANGER = Color.parseColor("#F87171");
-    private static final int ROW_SELECTED = Color.parseColor("#132B2A");
-    private static final int AI_BG = Color.parseColor("#152A46");
-    private static final int WARN_BG = Color.parseColor("#3A2F16");
-    private static final int DANGER_BG = Color.parseColor("#351C24");
+    // White + royal-blue palette.
+    private static final int BG = Color.parseColor("#F4F7FC");
+    private static final int CARD = Color.parseColor("#FFFFFF");
+    private static final int CARD_DARK = Color.parseColor("#F7FAFF");
+    private static final int CARD_STROKE = Color.parseColor("#D6E0EE");
+    private static final int INPUT = Color.parseColor("#FFFFFF");
+    private static final int TEXT = Color.parseColor("#12213A");
+    private static final int MUTED = Color.parseColor("#64748B");
+    private static final int ACCENT = Color.parseColor("#1D4ED8");
+    private static final int ACCENT_DARK = Color.parseColor("#FFFFFF");
+    private static final int ACCENT_BG = Color.parseColor("#E3EDFF");
+    private static final int WARN = Color.parseColor("#B45309");
+    private static final int DANGER = Color.parseColor("#DC2626");
+    private static final int ROW_SELECTED = Color.parseColor("#E8F1FF");
+    private static final int AI_BG = Color.parseColor("#EFF5FF");
+    private static final int WARN_BG = Color.parseColor("#FFF7E6");
+    private static final int DANGER_BG = Color.parseColor("#FEECEC");
     private static final long NODE_REFRESH_MS = 60000L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -111,7 +115,13 @@ public class MainActivity extends Activity {
     private TextView nodeMetaView;
     private TextView nodeAiView;
     private TextView nodeAllLink;
+    private LinearLayout airportsEntry;
+    private TextView airportsEntrySub;
     private NodeSnapshot nodeSnapshot;
+    private final List<AirportInfo> airportList = new ArrayList<>();
+    private final Map<String, AirportCheck> airportChecks = new HashMap<>();
+    private boolean airportsLoaded = false;
+    private boolean airportBusy = false;
     private boolean destroyed = false;
 
     private boolean busy = true;
@@ -240,7 +250,7 @@ public class MainActivity extends Activity {
             modeRow.addView(card.view, lp);
         }
 
-        statusDetail = textView("正在读取模块状态…", 13, Color.parseColor("#C7D5E5"), false);
+        statusDetail = textView("正在读取模块状态…", 13, Color.parseColor("#475569"), false);
         LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         detailLp.topMargin = dp(12);
         root.addView(statusDetail, detailLp);
@@ -263,6 +273,10 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams nodeCardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nodeCardLp.topMargin = dp(12);
         root.addView(buildNodeCard(), nodeCardLp);
+
+        LinearLayout.LayoutParams airportsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        airportsLp.topMargin = dp(9);
+        root.addView(buildAirportsEntry(), airportsLp);
 
         // Whitelist header -------------------------------------------------
         LinearLayout wlHeader = new LinearLayout(this);
@@ -348,8 +362,8 @@ public class MainActivity extends Activity {
         dirtyView = textView("读取白名单…", 11, MUTED, false);
         bottom.addView(dirtyView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        selectVisibleButton = makeSmallButton("全选可见", CARD, Color.parseColor("#C7D5E5"));
-        clearVisibleButton = makeSmallButton("清空可见", CARD, Color.parseColor("#C7D5E5"));
+        selectVisibleButton = makeSmallButton("全选可见", CARD, Color.parseColor("#334155"));
+        clearVisibleButton = makeSmallButton("清空可见", CARD, Color.parseColor("#334155"));
         saveButton = makeSmallButton("保存并应用", ACCENT, ACCENT_DARK);
         saveButton.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         LinearLayout.LayoutParams smallLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
@@ -413,7 +427,7 @@ public class MainActivity extends Activity {
         LinearLayout nodeText = new LinearLayout(this);
         nodeText.setOrientation(LinearLayout.VERTICAL);
         nodeRegionView = textView("读取节点信息…", 17, TEXT, true);
-        nodeNameView = textView("", 12, Color.parseColor("#C7D5E5"), false);
+        nodeNameView = textView("", 12, Color.parseColor("#475569"), false);
         nodeNameView.setSingleLine(true);
         nodeNameView.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -442,6 +456,35 @@ public class MainActivity extends Activity {
         aiLp.topMargin = dp(5);
         nodeCard.addView(nodeAiView, aiLp);
         return nodeCard;
+    }
+
+    private View buildAirportsEntry() {
+        airportsEntry = new LinearLayout(this);
+        airportsEntry.setOrientation(LinearLayout.HORIZONTAL);
+        airportsEntry.setGravity(Gravity.CENTER_VERTICAL);
+        airportsEntry.setPadding(dp(14), dp(10), dp(14), dp(10));
+        airportsEntry.setBackground(rounded(CARD, 12, CARD_STROKE, 1));
+        airportsEntry.setClickable(true);
+        airportsEntry.setFocusable(true);
+        airportsEntry.setOnClickListener(v -> showAirportsDialog());
+
+        TextView icon = textView("☁", 20, ACCENT, true);
+        icon.setGravity(Gravity.CENTER);
+        airportsEntry.addView(icon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView title = textView("机场订阅管理", 14, TEXT, true);
+        airportsEntrySub = textView("更新订阅 · 检测可用性 · 添加/删除", 10.5f, MUTED, false);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(2);
+        texts.addView(title);
+        texts.addView(airportsEntrySub, subLp);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textLp.setMargins(dp(4), 0, dp(6), 0);
+        airportsEntry.addView(texts, textLp);
+        TextView arrow = textView("管理 ›", 12, ACCENT, true);
+        airportsEntry.addView(arrow);
+        return airportsEntry;
     }
 
     private ModeCard makeModeCard(String mode, String title, String subtitle) {
@@ -483,6 +526,8 @@ public class MainActivity extends Activity {
             JSONObject status = extractJson(statusResult.output);
             RootResult nodesResult = runRoot(CTL + "ui-nodes", null);
             NodeSnapshot snapshot = parseNodeSnapshot(nodesResult.output);
+            RootResult airportsResult = runRoot(CTL + "airports-list", null);
+            List<AirportInfo> loadedAirports = parseAirportList(airportsResult.output);
             RootResult wlResult = runRoot(CTL + "get-packages whitelist", null);
             Set<String> whitelist = new HashSet<>();
             for (String line : wlResult.output.split("\\r?\\n")) {
@@ -511,6 +556,10 @@ public class MainActivity extends Activity {
                     lastError = statusResult.output.trim();
                     showConnectionError(statusResult.output);
                 }
+                airportList.clear();
+                airportList.addAll(loadedAirports);
+                airportsLoaded = true;
+                renderAirportsEntry();
                 nodeSnapshot = snapshot;
                 renderNodeCard();
                 setBusy(false);
@@ -683,7 +732,7 @@ public class MainActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(rounded(CARD_DARK, 18, Color.parseColor("#2D4464"), 1));
+        box.setBackground(rounded(CARD_DARK, 18, Color.parseColor("#B9D1FF"), 1));
         box.setPadding(dp(2), dp(2), dp(2), dp(2));
 
         LinearLayout header = new LinearLayout(this);
@@ -809,7 +858,7 @@ public class MainActivity extends Activity {
             String tags = "";
             if (isMain) tags = "当前";
             if (isAi) tags = tags.isEmpty() ? "AI" : tags + " · AI";
-            TextView tag = textView(tags, 10, isMain ? ACCENT : Color.parseColor("#60A5FA"), true);
+            TextView tag = textView(tags, 10, isMain ? ACCENT : Color.parseColor("#2563EB"), true);
             tag.setGravity(Gravity.END);
             tag.setSingleLine(true);
             LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -842,6 +891,19 @@ public class MainActivity extends Activity {
             s.auto = parseRoute(root.optJSONObject("auto"));
             s.ai = parseRoute(root.optJSONObject("ai"));
             if (s.main == null) return null;
+            s.providers = new ArrayList<>();
+            JSONArray providers = root.optJSONArray("providers");
+            if (providers != null) {
+                for (int i = 0; i < providers.length(); i++) {
+                    JSONObject o = providers.optJSONObject(i);
+                    if (o == null) continue;
+                    ProviderStat p = new ProviderStat();
+                    p.id = o.optString("id", "");
+                    p.count = o.optInt("count", 0);
+                    p.alive = o.optInt("alive", 0);
+                    if (!p.id.isEmpty()) s.providers.add(p);
+                }
+            }
             s.nodes = new ArrayList<>();
             JSONArray arr = root.optJSONArray("nodes");
             if (arr != null) {
@@ -863,6 +925,463 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static List<AirportInfo> parseAirportList(String text) {
+        List<AirportInfo> out = new ArrayList<>();
+        JSONObject root = extractJson(text);
+        if (root == null) return out;
+        try {
+            JSONArray arr = root.optJSONArray("airports");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                AirportInfo a = new AirportInfo();
+                a.id = o.optString("id", "");
+                a.name = o.optString("name", a.id);
+                if (!a.id.isEmpty()) out.add(a);
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private void renderAirportsEntry() {
+        if (airportsEntrySub == null) return;
+        if (!airportsLoaded) {
+            airportsEntrySub.setText("正在读取机场订阅…");
+            return;
+        }
+        if (airportList.isEmpty()) {
+            airportsEntrySub.setText("暂无机场订阅 · 点击管理");
+            return;
+        }
+        StringBuilder names = new StringBuilder();
+        for (int i = 0; i < airportList.size() && i < 4; i++) {
+            if (i > 0) names.append(" · ");
+            names.append(airportList.get(i).name);
+        }
+        if (airportList.size() > 4) names.append(" …");
+        airportsEntrySub.setText(airportList.size() + " 个机场 · " + names);
+    }
+
+    private ProviderStat providerStat(String id) {
+        NodeSnapshot snap = nodeSnapshot;
+        if (snap == null || snap.providers == null) return null;
+        for (ProviderStat p : snap.providers) if (p.id.equals(id)) return p;
+        return null;
+    }
+
+    private String airportStatusText(AirportInfo a, int[] colorOut) {
+        AirportCheck chk = airportChecks.get(a.id);
+        if (airportBusy && chk != null && "busy".equals(chk.kind)) {
+            colorOut[0] = WARN;
+            return chk.text;
+        }
+        if (chk != null) {
+            colorOut[0] = "ok".equals(chk.kind) ? ACCENT : ("warn".equals(chk.kind) ? WARN : DANGER);
+            return chk.text;
+        }
+        ProviderStat p = providerStat(a.id);
+        if (p != null) {
+            if (p.count > 0) {
+                colorOut[0] = ACCENT;
+                return "可用 · " + p.count + " 节点 · " + p.alive + " 活跃";
+            }
+            colorOut[0] = DANGER;
+            return "暂无可用节点";
+        }
+        colorOut[0] = MUTED;
+        return "点击「更新 / 检测」查询";
+    }
+
+    private TextView airportButton(String label, int bg, int fg) {
+        TextView b = textView(label, 12, fg, true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(13), dp(7), dp(13), dp(7));
+        b.setBackground(rounded(bg, 9, CARD_STROKE, bg == CARD || bg == DANGER_BG ? 1 : 0));
+        b.setClickable(true);
+        b.setFocusable(true);
+        return b;
+    }
+
+    private void showAirportsDialog() {
+        if (airportBusy) {
+            Toast.makeText(this, "正在处理机场订阅，请稍候…", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(rounded(CARD, 18, CARD_STROKE, 1));
+        box.setPadding(dp(16), dp(16), dp(16), dp(12));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = textView("机场订阅 · " + airportList.size(), 20, TEXT, true);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView addTop = airportButton("＋ 添加机场", ACCENT_BG, ACCENT);
+        addTop.setOnClickListener(v -> { dialog.dismiss(); showAddAirportDialog(); });
+        titleRow.addView(addTop);
+        box.addView(titleRow);
+
+        TextView hint = textView("订阅链接只保存在本机 root 私有文件，不会回显到界面或日志。更新时同时刷新稳定池与 AI 池。", 11, MUTED, false);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(8);
+        box.addView(hint, hintLp);
+
+        TextView refreshAll = airportButton("全部更新并检测", ACCENT, ACCENT_DARK);
+        refreshAll.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams raLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        raLp.topMargin = dp(10);
+        refreshAll.setOnClickListener(v -> { dialog.dismiss(); performAirportRefreshAll(); });
+        box.addView(refreshAll, raLp);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(rows);
+        if (airportList.isEmpty()) {
+            TextView empty = textView("暂无机场订阅，点击右上角「添加机场」。", 13, MUTED, false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(30), 0, dp(30));
+            rows.addView(empty);
+        }
+        for (AirportInfo a : airportList) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(11), dp(12), dp(10));
+            card.setBackground(rounded(CARD_DARK, 12, CARD_STROKE, 1));
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            cardLp.topMargin = dp(9);
+            rows.addView(card, cardLp);
+
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout nameCol = new LinearLayout(this);
+            nameCol.setOrientation(LinearLayout.VERTICAL);
+            TextView name = textView(a.name, 16, TEXT, true);
+            TextView idv = textView(a.id + " · 订阅链接已隐藏", 10.5f, MUTED, false);
+            LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            idLp.topMargin = dp(3);
+            nameCol.addView(name);
+            nameCol.addView(idv, idLp);
+            top.addView(nameCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            int[] statusColor = new int[1];
+            String statusText = airportStatusText(a, statusColor);
+            TextView status = textView(statusText, 11, statusColor[0], true);
+            status.setSingleLine(true);
+            status.setGravity(Gravity.CENTER);
+            top.addView(status);
+            card.addView(top);
+
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.END);
+            LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            actLp.topMargin = dp(8);
+            TextView refresh = airportButton("更新 / 检测", ACCENT_BG, ACCENT);
+            refresh.setOnClickListener(v -> { dialog.dismiss(); performAirportRefresh(a.id); });
+            actions.addView(refresh);
+            TextView delete = airportButton("删除", DANGER_BG, DANGER);
+            LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            delLp.setMargins(dp(8), 0, 0, 0);
+            delete.setOnClickListener(v -> showDeleteAirportDialog(a, dialog));
+            actions.addView(delete, delLp);
+            card.addView(actions, actLp);
+        }
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        scrollLp.topMargin = dp(4);
+        box.addView(scroll, scrollLp);
+
+        TextView close = textView("关闭", 14, ACCENT, true);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(12), dp(12), dp(12), dp(8));
+        close.setOnClickListener(v -> dialog.dismiss());
+        box.addView(close, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dialog.setContentView(box);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(Math.round(getResources().getDisplayMetrics().widthPixels * 0.93f),
+                    Math.round(getResources().getDisplayMetrics().heightPixels * 0.72f));
+            window.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private EditText airportInput(String hint, int inputType) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(MUTED);
+        e.setTextColor(TEXT);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        e.setSingleLine(true);
+        e.setInputType(inputType);
+        e.setBackground(rounded(CARD_DARK, 10, CARD_STROKE, 1));
+        e.setPadding(dp(12), dp(11), dp(12), dp(11));
+        return e;
+    }
+
+    private void showAddAirportDialog() {
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(rounded(CARD, 18, CARD_STROKE, 1));
+        box.setPadding(dp(18), dp(17), dp(18), dp(12));
+        box.addView(textView("添加机场订阅", 20, TEXT, true));
+        TextView hint = textView("填写显示名称和完整 Clash 订阅 URL（仅 HTTPS）。订阅链接提交后不在界面回显。", 11, MUTED, false);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(7);
+        box.addView(hint, hintLp);
+        box.addView(textView("机场名称", 12, TEXT, true), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final EditText nameInput = airportInput("例如：我的新机场", InputType.TYPE_CLASS_TEXT);
+        LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inLp.topMargin = dp(6);
+        box.addView(nameInput, inLp);
+        TextView urlLabel = textView("订阅 URL", 12, TEXT, true);
+        LinearLayout.LayoutParams ulLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulLp.topMargin = dp(12);
+        box.addView(urlLabel, ulLp);
+        final EditText urlInput = airportInput("https://…", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(urlInput, inLp);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.END);
+        LinearLayout.LayoutParams btnRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnRowLp.topMargin = dp(14);
+        TextView cancel = airportButton("取消", CARD, TEXT);
+        cancel.setOnClickListener(v -> { dialog.dismiss(); showAirportsDialog(); });
+        buttons.addView(cancel);
+        TextView save = airportButton("添加并验证", ACCENT, ACCENT_DARK);
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        saveLp.setMargins(dp(8), 0, 0, 0);
+        save.setOnClickListener(v -> {
+            String name = nameInput.getText().toString().trim();
+            String url = urlInput.getText().toString().trim();
+            if (name.isEmpty() || name.length() > 40) {
+                Toast.makeText(this, "机场名称长度应为 1–40 个字符", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!url.startsWith("https://") || url.length() > 2048 || url.matches(".*\\s.*")) {
+                Toast.makeText(this, "请输入合法的 https:// 订阅链接", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            dialog.dismiss();
+            performAirportAdd(name, url);
+        });
+        buttons.addView(save, saveLp);
+        box.addView(buttons, btnRowLp);
+        dialog.setContentView(box);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(Math.round(getResources().getDisplayMetrics().widthPixels * 0.9f), ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private void showDeleteAirportDialog(AirportInfo a, Dialog parent) {
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(rounded(CARD, 18, CARD_STROKE, 1));
+        box.setPadding(dp(18), dp(17), dp(18), dp(12));
+        box.addView(textView("删除机场订阅", 20, TEXT, true));
+        TextView msg = textView("确定删除「" + a.name + "」？将移除它的节点、稳定池与 AI 池副本并重启内核，其它机场不受影响。", 13, Color.parseColor("#475569"), false);
+        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        msgLp.topMargin = dp(9);
+        box.addView(msg, msgLp);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setGravity(Gravity.END);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = dp(14);
+        TextView cancel = airportButton("取消", CARD, TEXT);
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        buttons.addView(cancel);
+        TextView del = airportButton("确认删除", DANGER_BG, DANGER);
+        LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        delLp.setMargins(dp(8), 0, 0, 0);
+        del.setOnClickListener(v -> {
+            dialog.dismiss();
+            if (parent != null) parent.dismiss();
+            performAirportDelete(a);
+        });
+        buttons.addView(del, delLp);
+        box.addView(buttons, btnLp);
+        dialog.setContentView(box);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(Math.round(getResources().getDisplayMetrics().widthPixels * 0.88f), ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private void performAirportRefresh(final String id) {
+        if (airportBusy) return;
+        airportBusy = true;
+        airportChecks.put(id, new AirportCheck("busy", "更新检测中…"));
+        executor.execute(() -> {
+            RootResult r = runRoot(CTL + "airport-refresh " + id, null);
+            JSONObject j = extractJson(r.output);
+            boolean ok = r.code == 0 && j != null && j.optBoolean("ok", false);
+            AirportCheck chk;
+            if (ok) {
+                int refreshed = j.optInt("refreshed", 0);
+                int total = j.optInt("total", 3);
+                boolean full = j.optBoolean("full", refreshed == total);
+                chk = new AirportCheck(full ? "ok" : "warn", full ? "可用 · 已更新 " + refreshed + "/" + total : "可用 · 副本更新 " + refreshed + "/" + total);
+            } else {
+                String err = j == null ? "更新失败或机场不可用" : j.optString("error", "更新失败或机场不可用");
+                chk = new AirportCheck("fail", err);
+            }
+            RootResult nr = runRoot(CTL + "ui-nodes", null);
+            NodeSnapshot snap = parseNodeSnapshot(nr.output);
+            final AirportCheck result = chk;
+            final boolean success = ok;
+            main.post(() -> {
+                airportBusy = false;
+                airportChecks.put(id, result);
+                if (snap != null) { nodeSnapshot = snap; renderNodeCard(); }
+                Toast.makeText(this, success ? "机场更新/检测完成" : result.text, Toast.LENGTH_SHORT).show();
+                if (!destroyed && !isFinishing()) showAirportsDialog();
+            });
+        });
+    }
+
+    private void performAirportRefreshAll() {
+        if (airportBusy || airportList.isEmpty()) return;
+        airportBusy = true;
+        final List<AirportInfo> targets = new ArrayList<>(airportList);
+        for (AirportInfo a : targets) airportChecks.put(a.id, new AirportCheck("busy", "更新检测中…"));
+        Toast.makeText(this, "正在更新并检测全部机场…", Toast.LENGTH_SHORT).show();
+        executor.execute(() -> {
+            int okCount = 0;
+            for (AirportInfo a : targets) {
+                RootResult r = runRoot(CTL + "airport-refresh " + a.id, null);
+                JSONObject j = extractJson(r.output);
+                boolean ok = r.code == 0 && j != null && j.optBoolean("ok", false);
+                AirportCheck chk;
+                if (ok) {
+                    okCount++;
+                    int refreshed = j.optInt("refreshed", 0);
+                    int total = j.optInt("total", 3);
+                    boolean full = j.optBoolean("full", refreshed == total);
+                    chk = new AirportCheck(full ? "ok" : "warn", full ? "可用 · 已更新 " + refreshed + "/" + total : "可用 · 副本更新 " + refreshed + "/" + total);
+                } else {
+                    String err = j == null ? "更新失败或机场不可用" : j.optString("error", "更新失败或机场不可用");
+                    chk = new AirportCheck("fail", err);
+                }
+                airportChecks.put(a.id, chk);
+                final AirportCheck snapChk = chk;
+                main.post(() -> { if (!destroyed) airportsEntrySub.setText(airportList.size() + " 个机场 · 正在检测…"); });
+            }
+            RootResult nr = runRoot(CTL + "ui-nodes", null);
+            NodeSnapshot snap = parseNodeSnapshot(nr.output);
+            final int successes = okCount;
+            main.post(() -> {
+                airportBusy = false;
+                if (snap != null) { nodeSnapshot = snap; renderNodeCard(); }
+                renderAirportsEntry();
+                Toast.makeText(this, "机场检测完成：" + successes + "/" + targets.size() + " 个可用", Toast.LENGTH_SHORT).show();
+                if (!destroyed && !isFinishing()) showAirportsDialog();
+            });
+        });
+    }
+
+    private void performAirportDelete(final AirportInfo a) {
+        if (airportBusy) return;
+        airportBusy = true;
+        Toast.makeText(this, "正在删除 " + a.name + "…", Toast.LENGTH_SHORT).show();
+        executor.execute(() -> {
+            RootResult r = runRoot(CTL + "airport-delete " + a.id, null);
+            JSONObject j = extractJson(r.output);
+            boolean ok = r.code == 0 && j != null && j.optBoolean("ok", false);
+            List<AirportInfo> list = airportList;
+            NodeSnapshot snap = null;
+            if (ok) {
+                list = parseAirportList(runRoot(CTL + "airports-list", null).output);
+                snap = parseNodeSnapshot(runRoot(CTL + "ui-nodes", null).output);
+            }
+            final boolean success = ok;
+            final List<AirportInfo> newList = list;
+            final NodeSnapshot newSnap = snap;
+            main.post(() -> {
+                airportBusy = false;
+                if (success) {
+                    airportList.clear();
+                    airportList.addAll(newList);
+                    airportsLoaded = true;
+                    airportChecks.remove(a.id);
+                    if (newSnap != null) { nodeSnapshot = newSnap; renderNodeCard(); }
+                    renderAirportsEntry();
+                    Toast.makeText(this, "已删除机场：" + a.name, Toast.LENGTH_SHORT).show();
+                } else {
+                    String err = j == null ? "删除失败" : j.optString("error", "删除失败");
+                    Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+                }
+                if (!destroyed && !isFinishing()) showAirportsDialog();
+            });
+        });
+    }
+
+    private void performAirportAdd(final String name, final String url) {
+        if (airportBusy) return;
+        airportBusy = true;
+        Toast.makeText(this, "正在添加并验证机场订阅…", Toast.LENGTH_SHORT).show();
+        executor.execute(() -> {
+            RootResult r = runRoot(CTL + "airport-add", name + "\n" + url + "\n");
+            JSONObject j = extractJson(r.output);
+            boolean ok = r.code == 0 && j != null && j.optBoolean("ok", false);
+            String newId = ok ? j.optString("id", "") : "";
+            AirportCheck chk = null;
+            if (ok && !newId.isEmpty()) {
+                RootResult rr = runRoot(CTL + "airport-refresh " + newId, null);
+                JSONObject rj = extractJson(rr.output);
+                boolean rok = rr.code == 0 && rj != null && rj.optBoolean("ok", false);
+                if (rok) {
+                    int refreshed = rj.optInt("refreshed", 0);
+                    int total = rj.optInt("total", 3);
+                    boolean full = rj.optBoolean("full", refreshed == total);
+                    chk = new AirportCheck(full ? "ok" : "warn", full ? "可用 · 已更新 " + refreshed + "/" + total : "可用 · 副本更新 " + refreshed + "/" + total);
+                } else {
+                    chk = new AirportCheck("fail", rj == null ? "订阅拉取失败或机场不可用" : rj.optString("error", "订阅拉取失败或机场不可用"));
+                }
+            }
+            List<AirportInfo> list = parseAirportList(runRoot(CTL + "airports-list", null).output);
+            NodeSnapshot snap = parseNodeSnapshot(runRoot(CTL + "ui-nodes", null).output);
+            final boolean success = ok;
+            final String addedId = newId;
+            final AirportCheck finalChk = chk;
+            final List<AirportInfo> newList = list;
+            final NodeSnapshot newSnap = snap;
+            main.post(() -> {
+                airportBusy = false;
+                if (success) {
+                    airportList.clear();
+                    airportList.addAll(newList);
+                    airportsLoaded = true;
+                    if (finalChk != null) airportChecks.put(addedId, finalChk);
+                    if (newSnap != null) { nodeSnapshot = newSnap; renderNodeCard(); }
+                    renderAirportsEntry();
+                    Toast.makeText(this, "机场已添加并完成首次检测", Toast.LENGTH_SHORT).show();
+                } else {
+                    String err = j == null ? "添加失败" : j.optString("error", "添加失败");
+                    Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+                }
+                if (!destroyed && !isFinishing()) showAirportsDialog();
+            });
+        });
+    }
+
     private void applyStatus(JSONObject j) {
         runtimeState = j.optString("runtimeState", "stopped");
         enabled = j.optBoolean("enabled", false);
@@ -877,7 +1396,7 @@ public class MainActivity extends Activity {
         if (running) {
             statusPill.setText("● 运行中");
             statusPill.setTextColor(ACCENT);
-            statusPill.setBackground(rounded(ACCENT_BG, 20, Color.parseColor("#1F6F5C"), 1));
+            statusPill.setBackground(rounded(ACCENT_BG, 20, Color.parseColor("#93C5FD"), 1));
         } else if ("off".equals(currentMode) && "stopped".equals(runtimeState)) {
             statusPill.setText("○ 已关闭");
             statusPill.setTextColor(MUTED);
@@ -885,7 +1404,7 @@ public class MainActivity extends Activity {
         } else {
             statusPill.setText("● 异常");
             statusPill.setTextColor(DANGER);
-            statusPill.setBackground(rounded(Color.parseColor("#351C24"), 20, Color.parseColor("#7F1D1D"), 1));
+            statusPill.setBackground(rounded(DANGER_BG, 20, Color.parseColor("#FCA5A5"), 1));
         }
 
         String detail;
@@ -919,7 +1438,7 @@ public class MainActivity extends Activity {
         if (msg.length() > 220) msg = msg.substring(0, 220) + "…";
         statusPill.setText("● 未连接");
         statusPill.setTextColor(DANGER);
-        statusPill.setBackground(rounded(Color.parseColor("#351C24"), 20, Color.parseColor("#7F1D1D"), 1));
+        statusPill.setBackground(rounded(DANGER_BG, 20, Color.parseColor("#FCA5A5"), 1));
         statusDetail.setText("无法读取模块状态，请确认已安装 TProxy Meta 并授予 Root 权限");
         errorLine.setText(msg.isEmpty() ? "ctl.sh 没有返回状态" : msg);
         errorLine.setVisibility(View.VISIBLE);
@@ -967,8 +1486,8 @@ public class MainActivity extends Activity {
             boolean selected = card.mode.equals(currentMode);
             card.view.setAlpha(busy ? 0.55f : 1f);
             card.view.setBackground(rounded(selected ? ACCENT_BG : CARD, 14, selected ? ACCENT : CARD_STROKE, selected ? 2 : 1));
-            card.title.setTextColor(selected ? Color.parseColor("#D1FAE5") : TEXT);
-            card.subtitle.setTextColor(selected ? Color.parseColor("#A7F3D0") : MUTED);
+            card.title.setTextColor(selected ? Color.parseColor("#1E3A8A") : TEXT);
+            card.subtitle.setTextColor(selected ? Color.parseColor("#2563EB") : MUTED);
         }
     }
 
@@ -1266,6 +1785,24 @@ public class MainActivity extends Activity {
         RouteInfo auto;
         RouteInfo ai;
         List<NodeInfo> nodes;
+        List<ProviderStat> providers;
+    }
+
+    private static class ProviderStat {
+        String id;
+        int count;
+        int alive;
+    }
+
+    private static class AirportInfo {
+        String id;
+        String name;
+    }
+
+    private static class AirportCheck {
+        final String kind;
+        final String text;
+        AirportCheck(String kind, String text) { this.kind = kind; this.text = text; }
     }
 
     private static class ModeCard {
@@ -1308,7 +1845,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
             boolean finished;
             try {
-                finished = process.waitFor(120, TimeUnit.SECONDS);
+                finished = process.waitFor(180, TimeUnit.SECONDS);
             } catch (Exception e) {
                 finished = false;
             }

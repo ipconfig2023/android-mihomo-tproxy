@@ -15,6 +15,7 @@ runtime.yaml
 runtime_*.yaml
 runtime.*.yaml
 !config/runtime.example.yaml
+!module/runtime.static.yaml
 runtime.pre-provider.yaml
 ovo_url.txt
 *_url.txt

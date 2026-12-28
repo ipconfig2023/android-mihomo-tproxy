@@ -1,0 +1,150 @@
+# Generate a complete mihomo runtime from:
+#   file 1: airports.tsv  (id <TAB> display name <TAB> subscription URL)
+#   file 2: runtime.static.yaml layout with provider/group placeholder lines
+#   -v secret=<32 hex device API secret>
+# Only validated IDs/URLs from the root-only registry are emitted. Output is a
+# newly built allowlisted runtime; no credentials are printed to stdout.
+FNR == 1 { FILE_COUNT++ }
+FILE_COUNT == 1 {
+  n = split($0, f, "\t")
+  if (n >= 3 && f[1] ~ /^[a-z][a-z0-9_]{0,23}$/ && f[3] ~ /^https:\/\//) {
+    ID_COUNT++; IDS[ID_COUNT] = f[1]; URLS[f[1]] = f[3]
+  }
+  next
+}
+FILE_COUNT == 2 {
+  if ($0 == "# __TPROXY_PROVIDERS__") { emit_providers(); next }
+  if ($0 == "# __TPROXY_GROUPS__") { emit_groups(); next }
+  if ($0 ~ /^secret:[ \t]*/) { print "secret: \"" esc(secret) "\""; next }
+  print
+}
+END { if (ID_COUNT == 0) exit 1 }
+
+function esc(x) {
+  gsub(/\\/, "\\\\", x)
+  gsub(/"/, "\\\"", x)
+  return x
+}
+
+function emit_providers(   i, id, url) {
+  for (i = 1; i <= ID_COUNT; i++) {
+    id = IDS[i]; url = URLS[id]
+    emit_provider(id, url, id, 1, "")
+  }
+  for (i = 1; i <= ID_COUNT; i++) {
+    id = IDS[i]; url = URLS[id]
+    emit_provider(id "_stable", url, id "_stable", 0, STABLE_FILTER)
+  }
+  for (i = 1; i <= ID_COUNT; i++) {
+    id = IDS[i]; url = URLS[id]
+    emit_provider(id "_ai", url, id "_ai", 0, AI_FILTER)
+  }
+}
+
+function emit_provider(key, url, pathbase, health, filter) {
+  print "  " key ":"
+  print "    type: http"
+  print "    url: \"" esc(url) "\""
+  print "    interval: 86400"
+  print "    path: ./" pathbase "_provider.yaml"
+  print "    proxy: DIRECT"
+  print "    header:"
+  print "      User-Agent:"
+  print "      - \"clash.meta/1.19.35\""
+  if (health) {
+    print "    health-check:"
+    print "      enable: true"
+    print "      url: https://www.gstatic.com/generate_204"
+    print "      interval: 600"
+  }
+  print "    exclude-filter: \"剩余|到期|重置|海外用户|纯IPV6\""
+  if (filter != "") print "    filter: \"" esc(filter) "\""
+}
+
+function emit_originals(indent) {
+  for (i = 1; i <= ID_COUNT; i++) print indent IDS[i]
+}
+
+function emit_groups(   i) {
+  print "- name: \"🔰 节点选择\""
+  print "  type: select"
+  print "  proxies: [\"♻️ 自动选择\", \"🚥 故障转移\", \"🎯 全球直连\", \"🎛 负载均衡\"]"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"♻️ 自动选择\""
+  print "  type: fallback"
+  print "  url: https://www.google.com/generate_204"
+  print "  interval: 600"
+  print "  lazy: false"
+  print "  use:"
+  for (i = 1; i <= ID_COUNT; i++) print "  - " IDS[i] "_stable"
+  emit_originals("  - ")
+
+  print "- name: \"🎯 全球直连\""
+  print "  type: select"
+  print "  proxies: [DIRECT]"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"🚥 故障转移\""
+  print "  type: fallback"
+  print "  url: https://www.gstatic.com/generate_204"
+  print "  interval: 300"
+  print "  lazy: true"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"🎛 负载均衡\""
+  print "  type: load-balance"
+  print "  url: https://www.gstatic.com/generate_204"
+  print "  interval: 900"
+  print "  lazy: true"
+  print "  strategy: consistent-hashing"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"🤖 人工智能\""
+  print "  type: fallback"
+  print "  url: https://www.google.com/generate_204"
+  print "  interval: 600"
+  print "  lazy: false"
+  print "  use:"
+  for (i = 1; i <= ID_COUNT; i++) print "  - " IDS[i] "_ai"
+  emit_originals("  - ")
+
+  print "- name: \"📲 电报消息\""
+  print "  type: select"
+  print "  proxies: [\"🔰 节点选择\", \"♻️ 自动选择\", \"🎯 全球直连\"]"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"🎮 游戏平台\""
+  print "  type: select"
+  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 自动选择\"]"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"Ⓜ️ 微软服务\""
+  print "  type: select"
+  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 自动选择\"]"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"🍎 苹果服务\""
+  print "  type: select"
+  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 自动选择\"]"
+  print "  use:"
+  emit_originals("  - ")
+
+  print "- name: \"🐟 漏网之鱼\""
+  print "  type: select"
+  print "  proxies: [\"🔰 节点选择\", \"♻️ 自动选择\", \"🎯 全球直连\"]"
+  print "  use:"
+  emit_originals("  - ")
+}
+
+BEGIN {
+  STABLE_FILTER = "(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)"
+  AI_FILTER = "(?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))"
+}
