@@ -433,26 +433,39 @@ class StaticSecurityAssertions(unittest.TestCase):
                 gawk = str(candidate)
         if not gawk:
             self.skipTest("gawk unavailable for nodes.awk fixture test")
-        fixture = {
+        groups_fixture = {
             "proxies": {
                 "DIRECT": {"alive": True, "history": [], "type": "Direct"},
                 "🔰 节点选择": {"all": ["♻️ 自动选择"], "now": "♻️ 自动选择", "type": "Selector"},
                 "♻️ 自动选择": {"all": ["日本JP-HY2", "US洛杉矶2X-Reality电信用"], "now": "日本JP-HY2", "type": "Fallback"},
                 "🤖 人工智能": {"now": "US洛杉矶2X-Reality电信用", "type": "Fallback"},
-                "日本JP-HY2": {"alive": True, "history": [{"delay": 100}, {"delay": 73}], "type": "Hysteria2", "password": "LEAK_PASSWORD", "url": "vless://LEAK_URI"},
-                "US洛杉矶2X-Reality电信用": {"alive": False, "history": [{"delay": 0}], "type": "Vless", "uuid": "LEAK_UUID", "secret": "LEAK_SECRET"},
-                "香港-优化": {"alive": True, "history": [{"delay": 180}], "type": "Vmess", "token": "LEAK_TOKEN"},
-                "新加坡-优化-GPT": {"alive": True, "history": [], "type": "Vmess"},
-                "UnknownRegion": {"alive": False, "history": [], "type": "Trojan"},
             }
         }
-        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as fh:
-            json.dump(fixture, fh, ensure_ascii=False)
-            path = fh.name
-        try:
-            result = subprocess.run([gawk, "-f", str(ROOT / "module/nodes.awk"), path], text=True, encoding="utf-8", capture_output=True, check=True)
-        finally:
-            os.unlink(path)
+        providers_fixture = {
+            "providers": {
+                "default": {"vehicleType": "Compatible", "proxies": [{"name": "SHOULD_NOT_OUTPUT", "type": "Vless", "alive": True}]},
+                "ovo": {
+                    "name": "ovo", "vehicleType": "HTTP",
+                    "proxies": [
+                        {"alive": True, "history": [{"delay": 100}, {"delay": 73}], "name": "日本JP-HY2", "type": "Hysteria2", "password": "LEAK_PASSWORD", "url": "vless://LEAK_URI"},
+                        {"alive": False, "history": [{"delay": 0}], "name": "US洛杉矶2X-Reality电信用", "type": "Vless", "uuid": "LEAK_UUID", "secret": "LEAK_SECRET"},
+                        {"alive": True, "history": [{"delay": 180}], "name": "香港-优化", "type": "Vmess", "token": "LEAK_TOKEN"},
+                        {"alive": True, "history": [], "name": "新加坡-优化-GPT", "type": "Vmess"},
+                        {"alive": False, "history": [], "name": "UnknownRegion", "type": "Trojan"},
+                    ],
+                },
+                "ovo_stable": {
+                    "name": "ovo_stable", "vehicleType": "HTTP",
+                    "proxies": [{"alive": True, "history": [{"delay": 999}], "name": "日本JP-HY2", "type": "Hysteria2", "uuid": "LEAK_DUP"}],
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory(prefix="tproxy-nodes-test-") as tmp:
+            groups_path = Path(tmp) / "groups.json"
+            providers_path = Path(tmp) / "providers.json"
+            groups_path.write_text(json.dumps(groups_fixture, ensure_ascii=False), encoding="utf-8")
+            providers_path.write_text(json.dumps(providers_fixture, ensure_ascii=False), encoding="utf-8")
+            result = subprocess.run([gawk, "-f", str(ROOT / "module/nodes.awk"), str(groups_path), str(providers_path)], text=True, encoding="utf-8", capture_output=True, check=True)
         out = result.stdout
         data = json.loads(out)
         self.assertEqual(data["main"]["exit"], "日本JP-HY2")
@@ -464,7 +477,9 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertEqual(rows["香港-优化"]["region"], "香港")
         self.assertEqual(rows["新加坡-优化-GPT"]["region"], "新加坡")
         self.assertEqual(rows["UnknownRegion"]["region"], "其他")
-        for forbidden in ("LEAK_PASSWORD", "LEAK_URI", "LEAK_UUID", "LEAK_SECRET", "LEAK_TOKEN", "password", "uuid", "secret", "token", "vless://"):
+        self.assertEqual(rows["日本JP-HY2"]["delay"], 73, "duplicate clone node must not overwrite canonical history")
+        self.assertNotIn("SHOULD_NOT_OUTPUT", rows)
+        for forbidden in ("LEAK_PASSWORD", "LEAK_URI", "LEAK_UUID", "LEAK_SECRET", "LEAK_TOKEN", "LEAK_DUP", "SHOULD_NOT_OUTPUT", "password", "uuid", "secret", "token", "vless://"):
             self.assertNotIn(forbidden, out)
         self.assertEqual(set(data["main"]), {"group", "selected", "exit", "type", "region", "delay", "alive"})
         self.assertEqual(set(rows["日本JP-HY2"]), {"name", "type", "region", "delay", "alive"})

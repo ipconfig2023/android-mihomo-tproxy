@@ -18,6 +18,12 @@ for arg in "$@"; do
   esac
 done
 printf 'curl %s\n' "$*" >> "${MOCK_CMD_LOG:?}"
+BODY="${MOCK_API_BODY:-}"
+case "$*" in
+  *"/providers/proxies"*) [ -n "${MOCK_PROVIDERS_BODY:-}" ] && BODY="$MOCK_PROVIDERS_BODY" ;;
+  *) [ -n "${MOCK_GROUPS_BODY:-}" ] && BODY="$MOCK_GROUPS_BODY" ;;
+esac
+if [ -z "$BODY" ]; then BODY='{"version":"v1.19.35-meta-mock","meta":true,"mode":"rule"}'; fi
 if [ -n "$cfg" ]; then
   mode=$(stat -c %a "$cfg" 2>/dev/null || echo missing)
   if [ "$mode" = "600" ] && grep -Fq 'header = "Authorization: Bearer ' "$cfg" 2>/dev/null; then
@@ -31,11 +37,11 @@ if [ "${MOCK_CURL_FAIL:-0}" = "1" ]; then
   exit 7
 fi
 if [ -n "$outfile" ] && [ "$outfile" != "/dev/null" ]; then
-  if [ -n "${MOCK_API_BODY:-}" ]; then printf '%s' "$MOCK_API_BODY" > "$outfile"; else printf '%s' '{"version":"v1.19.35-meta-mock","meta":true,"mode":"rule"}' > "$outfile"; fi
+  printf '%s' "$BODY" > "$outfile"
 fi
 if [ "$want_code" = 1 ]; then
   printf '%s' "${MOCK_CURL_CODE:-204}"
 else
-  if [ -n "${MOCK_API_BODY:-}" ]; then printf '%s' "$MOCK_API_BODY"; else printf '%s' '{"version":"v1.19.35-meta-mock","meta":true,"mode":"rule"}'; fi
+  printf '%s' "$BODY"
 fi
 exit 0

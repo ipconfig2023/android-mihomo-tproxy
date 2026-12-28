@@ -698,7 +698,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(6);
         header.addView(sub, subLp);
-        TextView hint = textView("延迟为最近一次测速结果，每 60 秒自动刷新；点击空白处外关闭。", 10, MUTED, false);
+        TextView hint = textView("延迟为最近一次测速结果，每 60 秒自动刷新；点击「关闭」返回。", 10, MUTED, false);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hintLp.topMargin = dp(4);
         header.addView(hint, hintLp);
@@ -801,14 +801,17 @@ public class MainActivity extends Activity {
             LinearLayout right = new LinearLayout(MainActivity.this);
             right.setOrientation(LinearLayout.VERTICAL);
             right.setGravity(Gravity.END);
+            right.setMinimumWidth(dp(72));
             TextView delay = textView(n.delay > 0 ? n.delay + " ms" : (n.alive ? "未测速" : "-- ms"), 13, delayColor(n.delay), true);
             delay.setGravity(Gravity.END);
+            delay.setSingleLine(true);
             right.addView(delay);
             String tags = "";
             if (isMain) tags = "当前";
             if (isAi) tags = tags.isEmpty() ? "AI" : tags + " · AI";
             TextView tag = textView(tags, 10, isMain ? ACCENT : Color.parseColor("#60A5FA"), true);
             tag.setGravity(Gravity.END);
+            tag.setSingleLine(true);
             LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             tagLp.topMargin = dp(3);
             right.addView(tag, tagLp);

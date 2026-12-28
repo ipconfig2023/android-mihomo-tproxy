@@ -770,18 +770,24 @@ mihomo_curl_auth_config() {
 mihomo_nodes_snapshot() {
   [ -s "$SECRET_FILE" ] && [ -x "$CURL_BIN" ] || return 1
   [ -n "$BUSYBOX" ] && [ -x "$BUSYBOX" ] && [ -r "$MODDIR/nodes.awk" ] || return 1
-  _nodes_resp="$RUNDIR/nodes-response.$$.json"
+  _nodes_groups="$RUNDIR/nodes-groups.$$.json"
+  _nodes_providers="$RUNDIR/nodes-providers.$$.json"
   _auth_cfg="$RUNDIR/nodes-auth.$$.cfg"
   mihomo_curl_auth_config "$_auth_cfg" || return 1
-  _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-10}" \
-    --config "$_auth_cfg" -o "$_nodes_resp" -w '%{http_code}' \
+  _code_groups=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-10}" \
+    --config "$_auth_cfg" -o "$_nodes_groups" -w '%{http_code}' \
     "http://127.0.0.1:${API_PORT}/proxies" 2>/dev/null)
-  _rc=$?
+  _rc_groups=$?
+  _code_providers=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-10}" \
+    --config "$_auth_cfg" -o "$_nodes_providers" -w '%{http_code}' \
+    "http://127.0.0.1:${API_PORT}/providers/proxies" 2>/dev/null)
+  _rc_providers=$?
   rc=1
-  if [ "$_rc" = 0 ] && [ "$_code" = "200" ] && [ -s "$_nodes_resp" ]; then
-    if "$BUSYBOX" awk -f "$MODDIR/nodes.awk" "$_nodes_resp"; then rc=0; fi
+  if [ "$_rc_groups" = 0 ] && [ "$_code_groups" = "200" ] && [ -s "$_nodes_groups" ] \
+     && [ "$_rc_providers" = 0 ] && [ "$_code_providers" = "200" ] && [ -s "$_nodes_providers" ]; then
+    if "$BUSYBOX" awk -f "$MODDIR/nodes.awk" "$_nodes_groups" "$_nodes_providers"; then rc=0; fi
   fi
-  rm -f "$_auth_cfg" "$_nodes_resp"
+  rm -f "$_auth_cfg" "$_nodes_groups" "$_nodes_providers"
   return "$rc"
 }
 
