@@ -1845,7 +1845,7 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) { }
             boolean finished;
             try {
-                finished = process.waitFor(180, TimeUnit.SECONDS);
+                finished = process.waitFor(240, TimeUnit.SECONDS);
             } catch (Exception e) {
                 finished = false;
             }

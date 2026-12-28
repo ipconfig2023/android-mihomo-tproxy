@@ -174,10 +174,20 @@ airport_refresh() {
   _ok_orig=0; _done=0
   for _suffix in "" "_stable" "_ai"; do
     _provider="${_rid}${_suffix}"
-    if API_TIMEOUT=30 mihomo_api_request PUT "/providers/proxies/$_provider"; then
+    _attempt=1; _provider_ok=0
+    while [ "$_attempt" -le 3 ]; do
+      if API_TIMEOUT=20 mihomo_api_request PUT "/providers/proxies/$_provider"; then
+        _provider_ok=1
+        break
+      fi
+      [ "$_attempt" -lt 3 ] && sleep 1
+      _attempt=$((_attempt + 1))
+    done
+    if [ "$_provider_ok" = 1 ]; then
       _done=$((_done + 1))
       [ -n "$_suffix" ] || _ok_orig=1
     fi
+    sleep 1
   done
   if [ "$_ok_orig" = 1 ]; then
     printf '{"ok":true,"id":"%s","refreshed":%d,"total":3,"full":%s}\n' "$_rid" "$_done" "$([ "$_done" = 3 ] && echo true || echo false)"
