@@ -1,11 +1,13 @@
 package dev.tproxy.controller;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -13,11 +15,13 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.Button;
@@ -32,6 +36,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -41,6 +46,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -72,6 +78,10 @@ public class MainActivity extends Activity {
     private static final int WARN = Color.parseColor("#FBBF24");
     private static final int DANGER = Color.parseColor("#F87171");
     private static final int ROW_SELECTED = Color.parseColor("#132B2A");
+    private static final int AI_BG = Color.parseColor("#152A46");
+    private static final int WARN_BG = Color.parseColor("#3A2F16");
+    private static final int DANGER_BG = Color.parseColor("#351C24");
+    private static final long NODE_REFRESH_MS = 60000L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -94,6 +104,15 @@ public class MainActivity extends Activity {
     private ListView listView;
     private TextView emptyView;
     private AppAdapter adapter;
+    private LinearLayout nodeCard;
+    private TextView nodeRegionView;
+    private TextView nodeNameView;
+    private TextView nodeDelayView;
+    private TextView nodeMetaView;
+    private TextView nodeAiView;
+    private TextView nodeAllLink;
+    private NodeSnapshot nodeSnapshot;
+    private boolean destroyed = false;
 
     private boolean busy = true;
     private boolean dirty = false;
@@ -105,6 +124,13 @@ public class MainActivity extends Activity {
     private boolean rulesIntact = false;
     private int reportedWhitelistCount = 0;
     private String lastError = "";
+    private final Runnable nodeTicker = new Runnable() {
+        @Override public void run() {
+            if (destroyed || isFinishing() || isDestroyed()) return;
+            if (!busy) refreshNodes(false);
+            main.postDelayed(this, NODE_REFRESH_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -116,7 +142,22 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        main.removeCallbacks(nodeTicker);
+        main.postDelayed(nodeTicker, NODE_REFRESH_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        main.removeCallbacks(nodeTicker);
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        destroyed = true;
+        main.removeCallbacksAndMessages(null);
         super.onDestroy();
         executor.shutdownNow();
     }
@@ -151,7 +192,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(16), dp(14), dp(16), dp(10));
+        root.setPadding(dp(16), dp(30), dp(16), dp(10));
 
         // Header -----------------------------------------------------------
         LinearLayout header = new LinearLayout(this);
@@ -218,12 +259,17 @@ public class MainActivity extends Activity {
         progLp.topMargin = dp(8);
         root.addView(progress, progLp);
 
+        // Current node / all-nodes entry -----------------------------------
+        LinearLayout.LayoutParams nodeCardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nodeCardLp.topMargin = dp(12);
+        root.addView(buildNodeCard(), nodeCardLp);
+
         // Whitelist header -------------------------------------------------
         LinearLayout wlHeader = new LinearLayout(this);
         wlHeader.setOrientation(LinearLayout.HORIZONTAL);
         wlHeader.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams wlHeaderLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wlHeaderLp.topMargin = dp(18);
+        wlHeaderLp.topMargin = dp(14);
         root.addView(wlHeader, wlHeaderLp);
 
         TextView wlTitle = textView("应用代理白名单", 18, TEXT, true);
@@ -332,6 +378,72 @@ public class MainActivity extends Activity {
         return root;
     }
 
+    private View buildNodeCard() {
+        nodeCard = new LinearLayout(this);
+        nodeCard.setOrientation(LinearLayout.VERTICAL);
+        nodeCard.setPadding(dp(14), dp(12), dp(14), dp(11));
+        nodeCard.setBackground(rounded(CARD, 14, CARD_STROKE, 1));
+        nodeCard.setClickable(true);
+        nodeCard.setFocusable(true);
+        nodeCard.setOnClickListener(v -> {
+            if (nodeSnapshot != null) {
+                showAllNodesDialog();
+            } else {
+                Toast.makeText(this, "正在读取节点信息…", Toast.LENGTH_SHORT).show();
+                refreshNodes(false);
+            }
+        });
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView label = textView("当前节点", 12, MUTED, false);
+        top.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        nodeAllLink = textView("全部节点 ›", 12, ACCENT, true);
+        top.addView(nodeAllLink);
+        nodeCard.addView(top);
+
+        LinearLayout mainRow = new LinearLayout(this);
+        mainRow.setOrientation(LinearLayout.HORIZONTAL);
+        mainRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mainRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mainRowLp.topMargin = dp(7);
+        nodeCard.addView(mainRow, mainRowLp);
+
+        LinearLayout nodeText = new LinearLayout(this);
+        nodeText.setOrientation(LinearLayout.VERTICAL);
+        nodeRegionView = textView("读取节点信息…", 17, TEXT, true);
+        nodeNameView = textView("", 12, Color.parseColor("#C7D5E5"), false);
+        nodeNameView.setSingleLine(true);
+        nodeNameView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nameLp.topMargin = dp(3);
+        nodeText.addView(nodeRegionView);
+        nodeText.addView(nodeNameView, nameLp);
+        mainRow.addView(nodeText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        nodeDelayView = textView("-- ms", 13, MUTED, true);
+        nodeDelayView.setGravity(Gravity.CENTER);
+        nodeDelayView.setPadding(dp(11), dp(6), dp(11), dp(6));
+        nodeDelayView.setBackground(rounded(CARD_DARK, 10, CARD_STROKE, 1));
+        LinearLayout.LayoutParams delayLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        delayLp.setMargins(dp(10), 0, 0, 0);
+        mainRow.addView(nodeDelayView, delayLp);
+
+        nodeMetaView = textView("协议 -- · 尚未测速", 11, MUTED, false);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        metaLp.topMargin = dp(7);
+        nodeCard.addView(nodeMetaView, metaLp);
+
+        nodeAiView = textView("AI 线路：读取中…", 11, MUTED, false);
+        nodeAiView.setSingleLine(true);
+        nodeAiView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        aiLp.topMargin = dp(5);
+        nodeCard.addView(nodeAiView, aiLp);
+        return nodeCard;
+    }
+
     private ModeCard makeModeCard(String mode, String title, String subtitle) {
         ModeCard card = new ModeCard();
         card.mode = mode;
@@ -369,6 +481,8 @@ public class MainActivity extends Activity {
         executor.execute(() -> {
             RootResult statusResult = runRoot(CTL + "ui-status", null);
             JSONObject status = extractJson(statusResult.output);
+            RootResult nodesResult = runRoot(CTL + "ui-nodes", null);
+            NodeSnapshot snapshot = parseNodeSnapshot(nodesResult.output);
             RootResult wlResult = runRoot(CTL + "get-packages whitelist", null);
             Set<String> whitelist = new HashSet<>();
             for (String line : wlResult.output.split("\\r?\\n")) {
@@ -397,6 +511,8 @@ public class MainActivity extends Activity {
                     lastError = statusResult.output.trim();
                     showConnectionError(statusResult.output);
                 }
+                nodeSnapshot = snapshot;
+                renderNodeCard();
                 setBusy(false);
                 refreshFilter();
                 updateBottomBar();
@@ -410,12 +526,338 @@ public class MainActivity extends Activity {
         executor.execute(() -> {
             RootResult r = runRoot(CTL + "ui-status", null);
             JSONObject j = extractJson(r.output);
+            RootResult nodesResult = runRoot(CTL + "ui-nodes", null);
+            NodeSnapshot snapshot = parseNodeSnapshot(nodesResult.output);
             main.post(() -> {
                 if (j != null) applyStatus(j);
                 else showConnectionError(r.output);
+                if (snapshot != null) nodeSnapshot = snapshot;
+                renderNodeCard();
                 setBusy(false);
             });
         });
+    }
+
+    private void refreshNodes(boolean openAfter) {
+        if (destroyed || busy) return;
+        executor.execute(() -> {
+            RootResult r = runRoot(CTL + "ui-nodes", null);
+            NodeSnapshot snapshot = parseNodeSnapshot(r.output);
+            main.post(() -> {
+                if (destroyed) return;
+                if (snapshot != null) {
+                    nodeSnapshot = snapshot;
+                    renderNodeCard();
+                    if (openAfter) showAllNodesDialog();
+                } else if (nodeSnapshot == null) {
+                    renderNodeCard();
+                }
+            });
+        });
+    }
+
+    private void renderNodeCard() {
+        if (nodeCard == null || nodeRegionView == null) return;
+        if ("off".equals(currentMode) && "stopped".equals(runtimeState)) {
+            nodeRegionView.setText("代理已关闭");
+            nodeRegionView.setTextColor(MUTED);
+            nodeNameView.setText("启动代理后显示当前出口节点");
+            nodeDelayView.setText("-- ms");
+            nodeDelayView.setTextColor(MUTED);
+            nodeDelayView.setBackground(rounded(CARD_DARK, 10, CARD_STROKE, 1));
+            nodeMetaView.setText("未连接代理内核");
+            nodeAiView.setText("AI 线路：未启用");
+            if (nodeSnapshot != null && nodeSnapshot.nodes != null) {
+                nodeAllLink.setText("全部节点 " + nodeSnapshot.nodes.size() + " ›");
+            }
+            return;
+        }
+        NodeSnapshot snap = nodeSnapshot;
+        if (snap == null || snap.main == null || snap.main.exit.isEmpty()) {
+            nodeRegionView.setText("读取节点信息…");
+            nodeRegionView.setTextColor(TEXT);
+            nodeNameView.setText("需要模块 2.3.0+ 与 Root 权限");
+            nodeDelayView.setText("-- ms");
+            nodeDelayView.setTextColor(MUTED);
+            nodeDelayView.setBackground(rounded(CARD_DARK, 10, CARD_STROKE, 1));
+            nodeMetaView.setText("协议 -- · 尚未测速");
+            nodeAiView.setText("AI 线路：等待节点快照");
+            nodeAllLink.setText("全部节点 ›");
+            return;
+        }
+        RouteInfo main = snap.main;
+        nodeRegionView.setTextColor(TEXT);
+        nodeRegionView.setText(flagFor(main.region) + " " + main.region);
+        nodeNameView.setText(main.exit);
+        setDelayPill(main.delay, main.alive);
+        boolean available = main.alive && ("DIRECT".equals(main.exit) || main.delay > 0);
+        nodeMetaView.setText("协议 " + typeLabel(main.type) + " · " + (available ? "● 可用" : "○ 不可用"));
+        nodeAllLink.setText("全部节点 " + snap.nodes.size() + " ›");
+        RouteInfo ai = snap.ai;
+        if (ai == null || ai.exit.isEmpty()) {
+            nodeAiView.setText("AI 线路：暂无信息");
+        } else if (ai.exit.equals(main.exit)) {
+            nodeAiView.setText("AI 线路：与当前出口相同");
+        } else {
+            nodeAiView.setText("AI 线路：" + flagFor(ai.region) + " " + ai.region + " · " + ai.exit + " · " + delayShort(ai.delay, ai.alive));
+        }
+    }
+
+    private void setDelayPill(int delay, boolean alive) {
+        if (delay > 0) {
+            int fg = delayColor(delay);
+            int bg = delay <= 180 ? ACCENT_BG : (delay <= 400 ? WARN_BG : DANGER_BG);
+            nodeDelayView.setText(delay + " ms");
+            nodeDelayView.setTextColor(fg);
+            nodeDelayView.setBackground(rounded(bg, 10, fg, 1));
+        } else {
+            nodeDelayView.setText(alive ? "未测速" : "不可用");
+            nodeDelayView.setTextColor(alive ? WARN : DANGER);
+            nodeDelayView.setBackground(rounded(alive ? WARN_BG : DANGER_BG, 10, alive ? WARN : DANGER, 1));
+        }
+    }
+
+    private static int delayColor(int delay) {
+        if (delay <= 0) return MUTED;
+        if (delay <= 180) return ACCENT;
+        if (delay <= 400) return WARN;
+        return DANGER;
+    }
+
+    private static String delayShort(int delay, boolean alive) {
+        if (delay > 0) return delay + " ms";
+        return alive ? "未测速" : "不可用";
+    }
+
+    private static String typeLabel(String type) {
+        if (type == null || type.isEmpty()) return "未知协议";
+        String t = type.toLowerCase(Locale.ROOT);
+        if (t.equals("vmess")) return "VMess";
+        if (t.equals("vless")) return "VLESS";
+        if (t.equals("hysteria2")) return "Hysteria2";
+        if (t.equals("hysteria")) return "Hysteria";
+        if (t.equals("anytls")) return "AnyTLS";
+        if (t.equals("shadowsocks")) return "Shadowsocks";
+        if (t.equals("shadowsocksr")) return "ShadowsocksR";
+        if (t.equals("trojan")) return "Trojan";
+        if (t.equals("wireguard")) return "WireGuard";
+        if (t.equals("tuic")) return "TUIC";
+        if (t.equals("direct")) return "DIRECT";
+        return type;
+    }
+
+    private static String flagFor(String region) {
+        if (region == null) return "🌐";
+        switch (region) {
+            case "日本": return "🇯🇵";
+            case "新加坡": return "🇸🇬";
+            case "香港": return "🇭🇰";
+            case "澳门": return "🇲🇴";
+            case "台湾": return "🇹🇼";
+            case "美国": return "🇺🇸";
+            case "英国": return "🇬🇧";
+            case "韩国": return "🇰🇷";
+            case "德国": return "🇩🇪";
+            case "荷兰": return "🇳🇱";
+            case "加拿大": return "🇨🇦";
+            case "法国": return "🇫🇷";
+            case "澳大利亚": return "🇦🇺";
+            case "新西兰": return "🇳🇿";
+            case "印度尼西亚": return "🇮🇩";
+            case "印度": return "🇮🇳";
+            case "马来西亚": return "🇲🇾";
+            case "泰国": return "🇹🇭";
+            case "越南": return "🇻🇳";
+            case "土耳其": return "🇹🇷";
+            case "俄罗斯": return "🇷🇺";
+            case "尼日利亚": return "🇳🇬";
+            default: return "🌐";
+        }
+    }
+
+    private void showAllNodesDialog() {
+        NodeSnapshot snap = nodeSnapshot;
+        if (snap == null || snap.nodes == null) return;
+        final Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(rounded(CARD_DARK, 18, Color.parseColor("#2D4464"), 1));
+        box.setPadding(dp(2), dp(2), dp(2), dp(2));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(14), dp(14), dp(14), dp(8));
+        TextView title = textView("全部节点 · " + snap.nodes.size(), 20, TEXT, true);
+        header.addView(title);
+        String currentLine = snap.main == null ? "当前出口：--" : "当前出口：" + flagFor(snap.main.region) + " " + snap.main.region + " · " + snap.main.exit + " · " + delayShort(snap.main.delay, snap.main.alive);
+        TextView sub = textView(currentLine, 12, MUTED, false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(6);
+        header.addView(sub, subLp);
+        TextView hint = textView("延迟为最近一次测速结果，每 60 秒自动刷新；点击空白处外关闭。", 10, MUTED, false);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(4);
+        header.addView(hint, hintLp);
+        box.addView(header);
+
+        List<NodeInfo> sorted = new ArrayList<>(snap.nodes);
+        String mainExit = snap.main == null ? "" : snap.main.exit;
+        String aiExit = snap.ai == null ? "" : snap.ai.exit;
+        Collections.sort(sorted, (a, b) -> {
+            int ra = nodeRank(a, mainExit, aiExit);
+            int rb = nodeRank(b, mainExit, aiExit);
+            if (ra != rb) return Integer.compare(ra, rb);
+            boolean da = a.delay > 0;
+            boolean db = b.delay > 0;
+            if (da != db) return da ? -1 : 1;
+            if (da && a.delay != b.delay) return Integer.compare(a.delay, b.delay);
+            int rc = a.region.compareTo(b.region);
+            return rc != 0 ? rc : a.name.compareTo(b.name);
+        });
+
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setVerticalScrollBarEnabled(false);
+        list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        list.setBackgroundColor(Color.TRANSPARENT);
+        list.setAdapter(new NodeAdapter(sorted, snap));
+        box.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView close = textView("关闭", 14, ACCENT, true);
+        close.setGravity(Gravity.CENTER);
+        close.setPadding(dp(12), dp(12), dp(12), dp(14));
+        close.setOnClickListener(v -> dialog.dismiss());
+        box.addView(close, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dialog.setContentView(box);
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.round(getResources().getDisplayMetrics().widthPixels * 0.92f);
+            int height = Math.round(getResources().getDisplayMetrics().heightPixels * 0.76f);
+            window.setLayout(width, height);
+            window.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private static int nodeRank(NodeInfo n, String mainExit, String aiExit) {
+        boolean main = n.name.equals(mainExit);
+        boolean ai = n.name.equals(aiExit);
+        if (main) return ai ? 0 : 1;
+        if (ai) return 2;
+        return n.delay > 0 ? 3 : 4;
+    }
+
+    private class NodeAdapter extends BaseAdapter {
+        private final List<NodeInfo> items;
+        private final NodeSnapshot snap;
+
+        NodeAdapter(List<NodeInfo> items, NodeSnapshot snap) {
+            this.items = items;
+            this.snap = snap;
+        }
+
+        @Override public int getCount() { return items.size(); }
+        @Override public Object getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            NodeInfo n = items.get(position);
+            boolean isMain = snap.main != null && n.name.equals(snap.main.exit);
+            boolean isAi = snap.ai != null && n.name.equals(snap.ai.exit);
+
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(13), dp(9), dp(13), dp(9));
+            row.setBackgroundColor(isMain ? ROW_SELECTED : (isAi ? AI_BG : Color.TRANSPARENT));
+
+            TextView flag = textView(flagFor(n.region), 23, TEXT, false);
+            flag.setGravity(Gravity.CENTER);
+            row.addView(flag, new LinearLayout.LayoutParams(dp(44), dp(42)));
+
+            LinearLayout textCol = new LinearLayout(MainActivity.this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            TextView name = textView(n.name, 14, TEXT, true);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            String state = (n.alive || n.delay > 0) ? "可用" : "不可用";
+            TextView meta = textView(n.region + " · " + typeLabel(n.type) + " · " + state, 11, MUTED, false);
+            LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            metaLp.topMargin = dp(3);
+            textCol.addView(name);
+            textCol.addView(meta, metaLp);
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            colLp.setMargins(dp(4), 0, dp(8), 0);
+            row.addView(textCol, colLp);
+
+            LinearLayout right = new LinearLayout(MainActivity.this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            right.setGravity(Gravity.END);
+            TextView delay = textView(n.delay > 0 ? n.delay + " ms" : (n.alive ? "未测速" : "-- ms"), 13, delayColor(n.delay), true);
+            delay.setGravity(Gravity.END);
+            right.addView(delay);
+            String tags = "";
+            if (isMain) tags = "当前";
+            if (isAi) tags = tags.isEmpty() ? "AI" : tags + " · AI";
+            TextView tag = textView(tags, 10, isMain ? ACCENT : Color.parseColor("#60A5FA"), true);
+            tag.setGravity(Gravity.END);
+            LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tagLp.topMargin = dp(3);
+            right.addView(tag, tagLp);
+            row.addView(right, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return row;
+        }
+    }
+
+    private static RouteInfo parseRoute(JSONObject o) {
+        if (o == null) return null;
+        RouteInfo r = new RouteInfo();
+        r.group = o.optString("group", "");
+        r.selected = o.optString("selected", "");
+        r.exit = o.optString("exit", "");
+        r.type = o.optString("type", "");
+        r.region = o.optString("region", "其他");
+        r.delay = o.optInt("delay", -1);
+        r.alive = o.optBoolean("alive", false);
+        return r;
+    }
+
+    private static NodeSnapshot parseNodeSnapshot(String text) {
+        JSONObject root = extractJson(text);
+        if (root == null || !root.has("main") || !root.has("nodes")) return null;
+        try {
+            NodeSnapshot s = new NodeSnapshot();
+            s.main = parseRoute(root.optJSONObject("main"));
+            s.auto = parseRoute(root.optJSONObject("auto"));
+            s.ai = parseRoute(root.optJSONObject("ai"));
+            if (s.main == null) return null;
+            s.nodes = new ArrayList<>();
+            JSONArray arr = root.optJSONArray("nodes");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    NodeInfo n = new NodeInfo();
+                    n.name = o.optString("name", "");
+                    n.type = o.optString("type", "");
+                    n.region = o.optString("region", "其他");
+                    n.delay = o.optInt("delay", -1);
+                    n.alive = o.optBoolean("alive", false);
+                    if (!n.name.isEmpty()) s.nodes.add(n);
+                }
+            }
+            return s;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void applyStatus(JSONObject j) {
@@ -505,6 +947,7 @@ public class MainActivity extends Activity {
                         j.optBoolean("rulesIntact", false));
                 if (applied) {
                     Toast.makeText(this, ModeResult.successMessage(mode), Toast.LENGTH_SHORT).show();
+                    refreshNodes(false);
                 } else {
                     String msg = r.output == null ? "" : r.output.trim();
                     if (msg.length() > 180) msg = msg.substring(0, 180) + "…";
@@ -795,6 +1238,31 @@ public class MainActivity extends Activity {
         Drawable icon;
         boolean system;
         boolean checked;
+    }
+
+    private static class RouteInfo {
+        String group;
+        String selected;
+        String exit;
+        String type;
+        String region;
+        int delay;
+        boolean alive;
+    }
+
+    private static class NodeInfo {
+        String name;
+        String type;
+        String region;
+        int delay;
+        boolean alive;
+    }
+
+    private static class NodeSnapshot {
+        RouteInfo main;
+        RouteInfo auto;
+        RouteInfo ai;
+        List<NodeInfo> nodes;
     }
 
     private static class ModeCard {

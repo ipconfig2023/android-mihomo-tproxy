@@ -567,6 +567,18 @@ ui=$(/bin/sh "$MOD/ctl.sh" ui-status)
 assert_no_sensitive "ctl ui-status" "$ui"
 printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="whitelist" and d["enabled"] is True and d["runtimeState"]=="active" and d["mihomoRunning"] is True and d["rulesIntact"] is True and d["whitelistCount"]==3; assert "secret" not in d'
 
+NODES_FIXTURE='{"proxies":{"DIRECT":{"alive":true,"history":[],"type":"Direct"},"🔰 节点选择":{"all":["♻️ 自动选择"],"now":"♻️ 自动选择","type":"Selector"},"♻️ 自动选择":{"all":["日本JP-HY2","US洛杉矶2X-Reality电信用"],"now":"日本JP-HY2","type":"Fallback"},"🤖 人工智能":{"now":"US洛杉矶2X-Reality电信用","type":"Fallback"},"日本JP-HY2":{"alive":true,"history":[{"delay":100,"time":"x"},{"delay":73,"time":"x"}],"name":"日本JP-HY2","type":"Hysteria2","password":"LEAK_PASSWORD","url":"vless://LEAK_URI"},"US洛杉矶2X-Reality电信用":{"alive":false,"history":[{"delay":0,"time":"x"}],"type":"Vless","uuid":"LEAK_UUID","secret":"LEAK_SECRET"},"香港-优化":{"alive":true,"history":[{"delay":180,"time":"x"}],"type":"Vmess","token":"LEAK_TOKEN"},"新加坡-优化-GPT":{"alive":true,"history":[],"type":"Vmess"},"UnknownRegion":{"alive":false,"history":[],"type":"Trojan"}}}'
+: > "$LOG"
+nodes=$(MOCK_CURL_CODE=200 MOCK_API_BODY="$NODES_FIXTURE" /bin/sh "$MOD/ctl.sh" ui-nodes) || fail "ctl ui-nodes failed"
+printf '%s' "$nodes" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["main"]["exit"]=="日本JP-HY2" and d["main"]["region"]=="日本" and d["main"]["delay"]==73 and d["main"]["alive"] is True; assert d["auto"]["exit"]=="日本JP-HY2"; assert d["ai"]["exit"]=="US洛杉矶2X-Reality电信用" and d["ai"]["region"]=="美国" and d["ai"]["delay"]==0 and d["ai"]["alive"] is False; rows={n["name"]:(n["region"],n["delay"],n["alive"],n["type"]) for n in d["nodes"]}; assert len(rows)==5 and rows["香港-优化"][0]=="香港" and rows["新加坡-优化-GPT"][0]=="新加坡" and rows["UnknownRegion"][0]=="其他"' || fail "ui-nodes allowlisted projection assertions"
+for leak in LEAK_PASSWORD LEAK_URI LEAK_UUID LEAK_SECRET LEAK_TOKEN password uuid secret token vless://; do
+  case "$nodes" in *"$leak"*) fail "ui-nodes leaked forbidden raw field";; esac
+done
+grep -Fq 'AUTH_CONFIG_OK mode=600' "$LOG" || fail "ui-nodes auth was not a private curl config"
+if ls "$DATA/run"/nodes-response.*.json "$DATA/run"/nodes-auth.*.cfg >/dev/null 2>&1; then fail "ui-nodes private temporary files were not removed"; fi
+assert_no_sensitive "ctl ui-nodes" "$nodes"
+pass "ui-nodes structured allowlist: route regions, latency, alive, all proxies; raw fields discarded"
+
 NEWLIST='com.android.chrome
 org.telegram.messenger
 com.openai.chatgpt

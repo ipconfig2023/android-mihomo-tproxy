@@ -213,7 +213,7 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 
 ### Android 控制器 UI
 
-`dist/TProxyController-v1.1.0.apk` 是原生控制台（包名 `dev.tproxy.controller`，versionCode 2 / versionName 1.1.0，minSdk 26，targetSdk 35，约 24 KB，使用独立 release keystore 签名，仅侧载）。发布证书 SHA-256 指纹：`5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2`。界面为深色卡片式单屏：
+`dist/TProxyController-v1.2.0.apk` 是原生控制台（包名 `dev.tproxy.controller`，versionCode 3 / versionName 1.2.0，minSdk 26，targetSdk 35，约 32 KB，使用独立 release keystore 签名，仅侧载）。发布证书 SHA-256 指纹：`5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2`。界面为深色卡片式单屏：
 
 ```text
 ┌────────────────────────────────────────────┐
@@ -224,6 +224,13 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 │ │ 直连网络 │ │ 仅白名单  │ │ 所有应用  │   │
 │ └──────────┘ └───────────┘ └───────────┘   │
 │ 分应用代理运行中 · 白名单 99 个应用        │
+│                                            │
+│ ┌ 当前节点                全部节点 57 › ┐  │
+│ │ 🇯🇵 日本                    [ 73 ms ] │  │
+│ │ 日本JP-HY2                            │  │
+│ │ 协议 Hysteria2 · ● 可用               │  │
+│ │ AI 线路：🇺🇸 美国 · US洛杉矶… · 45 ms   │  │
+│ └───────────────────────────────────────┘  │
 │                                            │
 │ 应用代理白名单                   已选 99   │
 │ 分应用代理模式下仅勾选的应用进入代理…      │
@@ -243,6 +250,7 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 - **全局代理**：`ctl.sh mode global`，`ENABLED=1 + APP_MODE=all + PROXY_MODE=global`；先通过本机认证 API 把内置 `GLOBAL` 组绑定到 `🔰 节点选择 → ♻️ 自动选择`，再切换 global 模式，因此所有普通应用都走当前选中的代理出口。mihomo 自身、VPN App 等既有豁免仍保留。
 - **白名单直接编辑**：后台用 PackageManager 读取已安装应用（含系统 App），显示图标、名称、包名并支持搜索和「仅看已选」；勾选/取消只改本地待保存状态，点击「保存并应用」才通过 stdin 写入 `ctl.sh ui-set-whitelist`，避免每点一次都重装规则。保存后立即重新计算 UID 规则；在全局/关闭模式下保存只更新白名单，不改变当前模式。
 - **快速状态**：`ctl.sh ui-status` 只读 state.conf/PID/文件计数，不调用 `cmd package list/query-services`，UI 打开和切换后的状态读取不等同于慢速完整 `status`。所有返回值不含 API Secret。
+- **当前节点与全部节点（v1.2.0 / 模块 v2.3.0）**：首页节点卡片显示 `🔰 节点选择` 沿 `now` 链解析出的实际主出口、归属地、协议、最近一次延迟、可用状态，以及独立的 AI 线路摘要；延迟颜色分档（≤180ms 绿色、≤400ms 黄色、更高红色），不可用/未测速单独标识。点击卡片打开全部真实代理节点窗口（不包含 Selector/Fallback 组和 DIRECT/REJECT 等内置项），每行显示地区旗帜、节点完整名称、协议、延迟、可用状态，并把当前主出口和 AI 出口排在前面、标注「当前」「AI」。节点信息每 60 秒自动刷新，模式切换后也会立即重读。`ctl.sh ui-nodes` 在后端读取本机认证的 `/proxies`，原始响应只写入 600 私有临时文件并交给 `module/nodes.awk`；AWK 重新生成仅含 `name/type/region/delay/alive` 的白名单 JSON，路径解析结果仅含 `group/selected/exit/type/region/delay/alive`。原始 JSON 的密码、UUID、Secret、Token、URL、额外字段都不会输出，临时 auth/响应文件用后即删。
 - **模式结果判定**：独立的 `ModeResult.isApplied()` 按目标模式校验最终状态；关闭代理成功条件是 `mode=off && enabled=false && mihomoRunning=false && runtimeState=stopped`，不会再拿 `runtimeState=="active"` 误判为失败。
 - **自身 UID 豁免**：`APP_PKGS` 同时包含新控制器 `dev.tproxy.controller` 与旧上游包 `io.github.igngserver.tproxymeta`；解析后合并去重为 `OWN_UIDS`，在 IPv4 mangle、DNS nat 重定向和 IPv6 filter 三处逐 UID 加入 RETURN，避免控制器在全局/白名单模式下被代理。
 - **权限**：App 只调用 `su -c sh /data/adb/modules/tproxy_meta/ctl.sh …`，不读取/保存 mihomo Secret，不直接访问订阅 URL。首次使用由 Magisk/KernelSU 弹出 Root 授权；`QUERY_ALL_PACKAGES` 仅用于在白名单编辑器显示全部已安装应用。
@@ -255,7 +263,7 @@ cd controller-app
 # 输出 app/build/outputs/apk/release/app-release.apk
 ```
 
-当前 APK 位于仓库 Releases 的 `v2.2.1` 资产中，也可在本地 `dist/TProxyController-v1.1.0.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
+当前 APK 位于仓库 Releases 的 `v2.3.0` 资产中，也可在本地 `dist/TProxyController-v1.2.0.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
 
 ### 订阅更新与节点失效
 
@@ -297,7 +305,7 @@ cd controller-app
 
 ## 测试
 
-Python 工具链测试（需要 PyYAML；JDK 可用时还会编译并运行控制器 `ModeResult` 的 15 条 JVM 回归断言，当前共 28 项）：
+Python 工具链测试（需要 PyYAML；JDK 可用时还会编译并运行控制器 `ModeResult` 的 15 条 JVM 回归断言，当前共 29 项）：
 
 ```bash
 python -m unittest discover -s tests -p 'test_*.py' -v
@@ -309,7 +317,7 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 bash tests/host/run.sh
 ```
 
-覆盖：语义校验（tun/端口/DNS/监听地址/secret 错误）、通用地区/协议过滤在其他机场命名上的匹配与空匹配 fallback 结构、组引用无环、畸形订阅 URL（空主机/空白/控制符/反斜杠/非法端口/非法标签/userinfo）不泄露 token、UID 获取优先级与回退、新控制器与旧上游包 UID 合并并按 IPv4 mangle/DNS nat/IPv6 filter 三处豁免、Private DNS 备份/恢复/null 原值/写入失败回滚、白名单 IPv4/DNS 转发与 IPv6 REJECT 规则、状态 JSON 无 secret 与恶意 SSID 转义、日志脱敏（含 vless/vmess/ss/trojan/socks URI 与 client-id/client-secret/api-key 自定义字段）、BusyBox/redactor 缺失时 fail-closed 无输出、严格 API 字段投影、curl 认证 config 600 权限与 argv 无 Secret、临时文件清理、配置读取仅元数据、save-profiles 已删除且不修改 index.json、test-config 成功/失败不回显原始错误、PROXY_MODE 热切换与失败回滚、runtime.yaml 保持不变、重载、代理进程 SIGKILL 后 watchdog 恢复、stop 恢复设置、TERM trap 清理、uninstall 清理、启动/模式/规则失败回滚、refresh 私有认证配置/参数校验/超时/重试、UI 后端 off/global/whitelist 与白名单 stdin 保存。另有 `ModeResultTest` 覆盖关闭代理成功后不应误报失败、whitelist/global 成功/失败边界。真机专项可在设备重连后按 [docs/ROUTING.md](docs/ROUTING.md) 复核。
+覆盖：语义校验（tun/端口/DNS/监听地址/secret 错误）、通用地区/协议过滤在其他机场命名上的匹配与空匹配 fallback 结构、组引用无环、畸形订阅 URL（空主机/空白/控制符/反斜杠/非法端口/非法标签/userinfo）不泄露 token、UID 获取优先级与回退、新控制器与旧上游包 UID 合并并按 IPv4 mangle/DNS nat/IPv6 filter 三处豁免、Private DNS 备份/恢复/null 原值/写入失败回滚、白名单 IPv4/DNS 转发与 IPv6 REJECT 规则、状态 JSON 无 secret 与恶意 SSID 转义、日志脱敏（含 vless/vmess/ss/trojan/socks URI 与 client-id/client-secret/api-key 自定义字段）、BusyBox/redactor 缺失时 fail-closed 无输出、严格 API 字段投影、curl 认证 config 600 权限与 argv 无 Secret、临时文件清理、配置读取仅元数据、ui-nodes 节点快照白名单字段/归属地/延迟与原始凭据不泄漏、save-profiles 已删除且不修改 index.json、test-config 成功/失败不回显原始错误、PROXY_MODE 热切换与失败回滚、runtime.yaml 保持不变、重载、代理进程 SIGKILL 后 watchdog 恢复、stop 恢复设置、TERM trap 清理、uninstall 清理、启动/模式/规则失败回滚、refresh 私有认证配置/参数校验/超时/重试、UI 后端 off/global/whitelist 与白名单 stdin 保存。另有 `ModeResultTest` 覆盖关闭代理成功后不应误报失败、whitelist/global 成功/失败边界。真机专项可在设备重连后按 [docs/ROUTING.md](docs/ROUTING.md) 复核。
 
 ## 许可
 

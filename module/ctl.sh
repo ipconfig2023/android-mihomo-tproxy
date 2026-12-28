@@ -144,6 +144,12 @@ case "$cmd" in
   ui-status)
     cmd_ui_status
     ;;
+  ui-nodes)
+    # Read-only allowlisted node snapshot: current effective main/AI exit,
+    # region, protocol, last latency, alive flag and all real proxy nodes.
+    # Raw /proxies JSON and credentials never leave the parser.
+    mihomo_nodes_snapshot
+    ;;
   mode)
     target_mode="$1"
     case "$target_mode" in off|whitelist|global) ;; *) echo "Usage: ctl.sh mode off|whitelist|global" >&2; exit 2;; esac
@@ -540,7 +546,7 @@ case "$cmd" in
     printf '{"uuid":"%s","bytes":%d,"sha256":"%s"}\n' "$uuid" "$bytes" "$digest"
     ;;
   *)
-    echo "Usage: ctl.sh {status|ui-status|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
+    echo "Usage: ctl.sh {status|ui-status|ui-nodes|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
     exit 2
     ;;
 esac

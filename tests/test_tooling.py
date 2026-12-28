@@ -8,6 +8,7 @@ Run from the repository root:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -406,7 +407,7 @@ class StaticSecurityAssertions(unittest.TestCase):
 
     def test_controller_ui_uses_only_safe_backend_commands(self):
         java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")
-        for command in ("ui-status", "get-packages whitelist", "ui-set-whitelist", "mode "):
+        for command in ("ui-status", "ui-nodes", "get-packages whitelist", "ui-set-whitelist", "mode "):
             self.assertIn(command, java)
         self.assertNotIn("get-api-secret", java)
         self.assertNotIn("/configs", java)
@@ -416,8 +417,57 @@ class StaticSecurityAssertions(unittest.TestCase):
         ctl = self.read("module/ctl.sh")
         for command in ("ui-status)", "mode)", "ui-set-whitelist)"):
             self.assertIn(command, ctl)
+        self.assertIn("ui-nodes)", ctl)
         lib = self.read("module/lib.sh")
         self.assertIn("/proxies/GLOBAL", lib)
+        self.assertIn("mihomo_nodes_snapshot()", lib)
+        self.assertIn("nodes.awk", lib)
+        for marker in ("showAllNodesDialog", "renderNodeCard", "全部节点", "当前节点", "delayColor", "region_of"):
+            self.assertIn(marker, java + self.read("module/nodes.awk"))
+
+    def test_ui_nodes_parser_outputs_only_allowlisted_fields(self):
+        gawk = shutil.which("gawk")
+        if not gawk:
+            candidate = Path(r"C:\Program Files\Git\usr\bin\gawk.exe")
+            if candidate.is_file():
+                gawk = str(candidate)
+        if not gawk:
+            self.skipTest("gawk unavailable for nodes.awk fixture test")
+        fixture = {
+            "proxies": {
+                "DIRECT": {"alive": True, "history": [], "type": "Direct"},
+                "🔰 节点选择": {"all": ["♻️ 自动选择"], "now": "♻️ 自动选择", "type": "Selector"},
+                "♻️ 自动选择": {"all": ["日本JP-HY2", "US洛杉矶2X-Reality电信用"], "now": "日本JP-HY2", "type": "Fallback"},
+                "🤖 人工智能": {"now": "US洛杉矶2X-Reality电信用", "type": "Fallback"},
+                "日本JP-HY2": {"alive": True, "history": [{"delay": 100}, {"delay": 73}], "type": "Hysteria2", "password": "LEAK_PASSWORD", "url": "vless://LEAK_URI"},
+                "US洛杉矶2X-Reality电信用": {"alive": False, "history": [{"delay": 0}], "type": "Vless", "uuid": "LEAK_UUID", "secret": "LEAK_SECRET"},
+                "香港-优化": {"alive": True, "history": [{"delay": 180}], "type": "Vmess", "token": "LEAK_TOKEN"},
+                "新加坡-优化-GPT": {"alive": True, "history": [], "type": "Vmess"},
+                "UnknownRegion": {"alive": False, "history": [], "type": "Trojan"},
+            }
+        }
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as fh:
+            json.dump(fixture, fh, ensure_ascii=False)
+            path = fh.name
+        try:
+            result = subprocess.run([gawk, "-f", str(ROOT / "module/nodes.awk"), path], text=True, encoding="utf-8", capture_output=True, check=True)
+        finally:
+            os.unlink(path)
+        out = result.stdout
+        data = json.loads(out)
+        self.assertEqual(data["main"]["exit"], "日本JP-HY2")
+        self.assertEqual((data["main"]["region"], data["main"]["delay"], data["main"]["alive"]), ("日本", 73, True))
+        self.assertEqual(data["auto"]["exit"], "日本JP-HY2")
+        self.assertEqual((data["ai"]["exit"], data["ai"]["region"], data["ai"]["delay"], data["ai"]["alive"]), ("US洛杉矶2X-Reality电信用", "美国", 0, False))
+        rows = {n["name"]: n for n in data["nodes"]}
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows["香港-优化"]["region"], "香港")
+        self.assertEqual(rows["新加坡-优化-GPT"]["region"], "新加坡")
+        self.assertEqual(rows["UnknownRegion"]["region"], "其他")
+        for forbidden in ("LEAK_PASSWORD", "LEAK_URI", "LEAK_UUID", "LEAK_SECRET", "LEAK_TOKEN", "password", "uuid", "secret", "token", "vless://"):
+            self.assertNotIn(forbidden, out)
+        self.assertEqual(set(data["main"]), {"group", "selected", "exit", "type", "region", "delay", "alive"})
+        self.assertEqual(set(rows["日本JP-HY2"]), {"name", "type", "region", "delay", "alive"})
 
 
 if __name__ == "__main__":

@@ -763,6 +763,28 @@ mihomo_curl_auth_config() {
   chmod 600 "$_auth_path" 2>/dev/null || return 1
 }
 
+# Read-only node snapshot for the controller UI. The raw /proxies response is
+# written to a private temporary file and consumed by nodes.awk, which emits a
+# fresh allowlisted JSON object (names/routes/type/region/delay/alive only).
+# No raw API bytes ever reach stdout.
+mihomo_nodes_snapshot() {
+  [ -s "$SECRET_FILE" ] && [ -x "$CURL_BIN" ] || return 1
+  [ -n "$BUSYBOX" ] && [ -x "$BUSYBOX" ] && [ -r "$MODDIR/nodes.awk" ] || return 1
+  _nodes_resp="$RUNDIR/nodes-response.$$.json"
+  _auth_cfg="$RUNDIR/nodes-auth.$$.cfg"
+  mihomo_curl_auth_config "$_auth_cfg" || return 1
+  _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-10}" \
+    --config "$_auth_cfg" -o "$_nodes_resp" -w '%{http_code}' \
+    "http://127.0.0.1:${API_PORT}/proxies" 2>/dev/null)
+  _rc=$?
+  rc=1
+  if [ "$_rc" = 0 ] && [ "$_code" = "200" ] && [ -s "$_nodes_resp" ]; then
+    if "$BUSYBOX" awk -f "$MODDIR/nodes.awk" "$_nodes_resp"; then rc=0; fi
+  fi
+  rm -f "$_auth_cfg" "$_nodes_resp"
+  return "$rc"
+}
+
 mihomo_api_request() {
   _method="$1"
   _path="$2"
