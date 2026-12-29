@@ -506,6 +506,13 @@ class StaticSecurityAssertions(unittest.TestCase):
             self.assertIn(marker, java + self.read("module/nodes.awk"))
         for marker in ("showAirportsDialog", "showAddAirportDialog", "performAirportRefreshAll", "全部更新并检测", "订阅链接已隐藏"):
             self.assertIn(marker, java)
+        # Compact UI removes redundant subtitle/hint copy; running indicator is a
+        # separate green breathing dot driven by a finite-lifecycle animator.
+        for removed_copy in ("mihomo · Root 本地控制", "直连网络", "仅白名单应用", "所有应用走代理", "分应用代理模式下仅勾选的应用进入代理"):
+            self.assertNotIn(removed_copy, java)
+        for breath_marker in ("BREATH_GREEN", "#22C55E", "ValueAnimator.ofFloat", "ValueAnimator.REVERSE", "ValueAnimator.INFINITE", "startStatusBreath", "stopStatusBreath", "statusDot.setAlpha", "statusDot.setScaleX"):
+            self.assertIn(breath_marker, java)
+        self.assertIn("stopStatusBreath()", java[java.index("protected void onPause()"):java.index("protected void onDestroy()")])
         # White + royal-blue theme regression markers.
         for color in ("#F4F7FC", "#FFFFFF", "#1D4ED8", "#12213A", "#E3EDFF"):
             self.assertIn(color, java)

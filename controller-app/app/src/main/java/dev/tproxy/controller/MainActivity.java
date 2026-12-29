@@ -2,6 +2,7 @@ package dev.tproxy.controller;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -23,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.inputmethod.EditorInfo;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -85,6 +87,7 @@ public class MainActivity extends Activity {
     private static final int AI_BG = Color.parseColor("#EFF5FF");
     private static final int WARN_BG = Color.parseColor("#FFF7E6");
     private static final int DANGER_BG = Color.parseColor("#FEECEC");
+    private static final int BREATH_GREEN = Color.parseColor("#22C55E");
     private static final long NODE_REFRESH_MS = 60000L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -94,7 +97,10 @@ public class MainActivity extends Activity {
     private final Set<String> baselineWhitelist = new HashSet<>();
     private final ModeCard[] modeCards = new ModeCard[3];
 
-    private TextView statusPill;
+    private LinearLayout statusPill;
+    private TextView statusPillText;
+    private View statusDot;
+    private ValueAnimator statusBreath;
     private TextView statusDetail;
     private TextView errorLine;
     private TextView selectedCountView;
@@ -154,12 +160,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (enabled && mihomoRunning && "active".equals(runtimeState)) startStatusBreath();
         main.removeCallbacks(nodeTicker);
         main.postDelayed(nodeTicker, NODE_REFRESH_MS);
     }
 
     @Override
     protected void onPause() {
+        stopStatusBreath();
         main.removeCallbacks(nodeTicker);
         super.onPause();
     }
@@ -167,6 +175,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        stopStatusBreath();
         main.removeCallbacksAndMessages(null);
         super.onDestroy();
         executor.shutdownNow();
@@ -217,19 +226,28 @@ public class MainActivity extends Activity {
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = textView("TProxy 控制台", 22, TEXT, true);
-        TextView subtitle = textView("mihomo · Root 本地控制", 11, MUTED, false);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(4);
         titles.addView(title);
-        titles.addView(subtitle, subLp);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        statusPill = textView("读取中…", 12, MUTED, true);
+        statusPill = new LinearLayout(this);
+        statusPill.setOrientation(LinearLayout.HORIZONTAL);
         statusPill.setGravity(Gravity.CENTER);
-        statusPill.setPadding(dp(12), dp(6), dp(12), dp(6));
+        statusPill.setPadding(dp(11), dp(6), dp(12), dp(6));
         statusPill.setBackground(rounded(CARD, 20, CARD_STROKE, 1));
         statusPill.setOnClickListener(v -> refreshStatus());
+        statusDot = new View(this);
+        GradientDrawable initialDot = new GradientDrawable();
+        initialDot.setShape(GradientDrawable.OVAL);
+        initialDot.setColor(Color.parseColor("#94A3B8"));
+        statusDot.setBackground(initialDot);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dotLp.setMargins(0, 0, dp(6), 0);
+        statusPill.addView(statusDot, dotLp);
+        statusPillText = textView("读取中…", 12, MUTED, true);
+        statusPillText.setSingleLine(true);
+        statusPill.addView(statusPillText);
         header.addView(statusPill);
         root.addView(header);
 
@@ -240,9 +258,9 @@ public class MainActivity extends Activity {
         modeRowLp.topMargin = dp(18);
         root.addView(modeRow, modeRowLp);
 
-        modeCards[0] = makeModeCard("off", "关闭代理", "直连网络");
-        modeCards[1] = makeModeCard("whitelist", "分应用代理", "仅白名单应用");
-        modeCards[2] = makeModeCard("global", "全局代理", "所有应用走代理");
+        modeCards[0] = makeModeCard("off", "关闭代理");
+        modeCards[1] = makeModeCard("whitelist", "分应用代理");
+        modeCards[2] = makeModeCard("global", "全局代理");
         for (ModeCard card : modeCards) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMargins(dp(3), 0, dp(3), 0);
@@ -294,11 +312,6 @@ public class MainActivity extends Activity {
         selectedCountView.setPadding(dp(10), dp(5), dp(10), dp(5));
         selectedCountView.setBackground(rounded(ACCENT_BG, 14, ACCENT_BG, 0));
         wlHeader.addView(selectedCountView);
-
-        TextView wlHint = textView("分应用代理模式下仅勾选的应用进入代理；保存后自动重载规则。", 11, MUTED, false);
-        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hintLp.topMargin = dp(6);
-        root.addView(wlHint, hintLp);
 
         // Search row -------------------------------------------------------
         LinearLayout searchRow = new LinearLayout(this);
@@ -487,7 +500,7 @@ public class MainActivity extends Activity {
         return airportsEntry;
     }
 
-    private ModeCard makeModeCard(String mode, String title, String subtitle) {
+    private ModeCard makeModeCard(String mode, String title) {
         ModeCard card = new ModeCard();
         card.mode = mode;
         card.view = new LinearLayout(this);
@@ -497,11 +510,7 @@ public class MainActivity extends Activity {
         card.view.setClickable(true);
         card.view.setFocusable(true);
         card.title = textView(title, 14, TEXT, true);
-        card.subtitle = textView(subtitle, 10, MUTED, false);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = dp(4);
         card.view.addView(card.title);
-        card.view.addView(card.subtitle, slp);
         return card;
     }
 
@@ -1370,6 +1379,48 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void stopStatusBreath() {
+        if (statusBreath != null) {
+            statusBreath.cancel();
+            statusBreath = null;
+        }
+        if (statusDot != null) {
+            statusDot.setAlpha(1f);
+            statusDot.setScaleX(1f);
+            statusDot.setScaleY(1f);
+        }
+    }
+
+    private void startStatusBreath() {
+        if (statusDot == null || statusBreath != null) return;
+        statusBreath = ValueAnimator.ofFloat(1f, 0.28f);
+        statusBreath.setDuration(1100L);
+        statusBreath.setRepeatCount(ValueAnimator.INFINITE);
+        statusBreath.setRepeatMode(ValueAnimator.REVERSE);
+        statusBreath.setInterpolator(new AccelerateDecelerateInterpolator());
+        statusBreath.addUpdateListener(animation -> {
+            float value = (float) animation.getAnimatedValue();
+            statusDot.setAlpha(value);
+            float scale = 0.9f + 0.1f * value;
+            statusDot.setScaleX(scale);
+            statusDot.setScaleY(scale);
+        });
+        statusBreath.start();
+    }
+
+    private void setStatusIndicator(String label, int textColor, int dotColor, int bg, int stroke, boolean breathing) {
+        if (statusPillText == null || statusDot == null) return;
+        stopStatusBreath();
+        statusPillText.setText(label);
+        statusPillText.setTextColor(textColor);
+        statusPill.setBackground(rounded(bg, 20, stroke, 1));
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(dotColor);
+        statusDot.setBackground(dot);
+        if (breathing) startStatusBreath();
+    }
+
     private void applyStatus(JSONObject j) {
         runtimeState = j.optString("runtimeState", "stopped");
         enabled = j.optBoolean("enabled", false);
@@ -1382,17 +1433,11 @@ public class MainActivity extends Activity {
 
         boolean running = enabled && mihomoRunning && "active".equals(runtimeState);
         if (running) {
-            statusPill.setText("● 运行中");
-            statusPill.setTextColor(ACCENT);
-            statusPill.setBackground(rounded(ACCENT_BG, 20, Color.parseColor("#93C5FD"), 1));
+            setStatusIndicator("运行中", ACCENT, BREATH_GREEN, ACCENT_BG, Color.parseColor("#93C5FD"), true);
         } else if ("off".equals(currentMode) && "stopped".equals(runtimeState)) {
-            statusPill.setText("○ 已关闭");
-            statusPill.setTextColor(MUTED);
-            statusPill.setBackground(rounded(CARD, 20, CARD_STROKE, 1));
+            setStatusIndicator("已关闭", MUTED, Color.parseColor("#94A3B8"), CARD, CARD_STROKE, false);
         } else {
-            statusPill.setText("● 异常");
-            statusPill.setTextColor(DANGER);
-            statusPill.setBackground(rounded(DANGER_BG, 20, Color.parseColor("#FCA5A5"), 1));
+            setStatusIndicator("异常", DANGER, DANGER, DANGER_BG, Color.parseColor("#FCA5A5"), false);
         }
 
         String detail;
@@ -1424,9 +1469,7 @@ public class MainActivity extends Activity {
     private void showConnectionError(String raw) {
         String msg = raw == null ? "" : raw.trim();
         if (msg.length() > 220) msg = msg.substring(0, 220) + "…";
-        statusPill.setText("● 未连接");
-        statusPill.setTextColor(DANGER);
-        statusPill.setBackground(rounded(DANGER_BG, 20, Color.parseColor("#FCA5A5"), 1));
+        setStatusIndicator("未连接", DANGER, DANGER, DANGER_BG, Color.parseColor("#FCA5A5"), false);
         statusDetail.setText("无法读取模块状态，请确认已安装 TProxy Meta 并授予 Root 权限");
         errorLine.setText(msg.isEmpty() ? "ctl.sh 没有返回状态" : msg);
         errorLine.setVisibility(View.VISIBLE);
@@ -1475,7 +1518,6 @@ public class MainActivity extends Activity {
             card.view.setAlpha(busy ? 0.55f : 1f);
             card.view.setBackground(rounded(selected ? ACCENT_BG : CARD, 14, selected ? ACCENT : CARD_STROKE, selected ? 2 : 1));
             card.title.setTextColor(selected ? Color.parseColor("#1E3A8A") : TEXT);
-            card.subtitle.setTextColor(selected ? Color.parseColor("#2563EB") : MUTED);
         }
     }
 
@@ -1797,7 +1839,6 @@ public class MainActivity extends Activity {
         String mode;
         LinearLayout view;
         TextView title;
-        TextView subtitle;
     }
 
     // ---------------------------------------------------------------------
