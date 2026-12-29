@@ -84,7 +84,7 @@ proxy-providers:
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
-      interval: 600
+      interval: 300
     exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
 
   mj:
@@ -99,7 +99,7 @@ proxy-providers:
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
-      interval: 600
+      interval: 300
     exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
 
   # Filtered provider clones. Keeping filtering at provider level (instead of a
@@ -158,25 +158,45 @@ proxy-providers:
 # Groups reference only stable group names plus provider nodes via "use".
 # They stay valid when an airport renames, adds or removes nodes.
 proxy-groups:
-  # First entry is the default on a fresh cache. It delegates to the automatic
-  # group, which picks the lowest-latency healthy node across both providers.
+  # First entry is the default on a fresh cache. "♻️ 稳定回退" is the
+  # native fallback group; "⚡ 低延迟自动" is the native url-test group.
+  # fallback is a priority disaster-recovery chooser, NOT a lowest-latency chooser.
   - name: "🔰 节点选择"
     type: select
-    proxies: ["♻️ 自动选择", "🚥 故障转移", "🎯 全球直连", "🎛 负载均衡"]
+    proxies: ["⚡ 低延迟自动", "♻️ 稳定回退", "🚥 故障转移", "🎯 全球直连", "🎛 负载均衡"]
     use: [ovo, mj]
 
-  # Main automatic fallback. The first two providers are filtered clones that
-  # contribute generic stable-keyword nodes first. The original unfiltered
-  # ovo/mj providers are always appended last, so an empty stable filter (for
-  # example a different airport using unknown naming) still has every main
-  # provider node available. Filtering happens at provider level, avoiding a
-  # group filter's synthetic COMPATIBLE node when nothing matches.
-  - name: "♻️ 自动选择"
+  # Stable fallback / priority disaster recovery (mihomo fallback): while the
+  # current member responds, it stays selected; on failure the first healthy
+  # candidate in list order is used. It does not compare all nodes' latency.
+  # Stable-keyword clones come first, then unfiltered originals in registry
+  # order. Names such as 优化/专线/Reality/GPT only form a candidate pool and are
+  # not proof of measured quality. Unfiltered originals are always appended so
+  # unknown airport naming still has every node available.
+  - name: "♻️ 稳定回退"
     type: fallback
-    url: https://www.google.com/generate_204
-    interval: 600
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    timeout: 5000
+    max-failed-times: 3
     lazy: false
     use: [ovo_stable, mj_stable, ovo, mj]
+
+  # Low-latency automatic (mihomo url-test): all candidates come from the
+  # unfiltered original providers, each with provider-level health-check enabled
+  # every 300s. The native group reads those results and only moves away from
+  # the current choice when another member is better by > tolerance ms.
+  # tolerance=80 suppresses switching on a few-millisecond noise difference.
+  # No custom scoring algorithm and no claims about UDP/bandwidth quality.
+  - name: "⚡ 低延迟自动"
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 80
+    timeout: 5000
+    max-failed-times: 3
+    lazy: false
+    use: [ovo, mj]
 
   - name: "🎯 全球直连"
     type: select
@@ -187,6 +207,8 @@ proxy-groups:
     type: fallback
     url: https://www.gstatic.com/generate_204
     interval: 300
+    timeout: 5000
+    max-failed-times: 3
     lazy: true
     use: [ovo, mj]
 
@@ -207,32 +229,34 @@ proxy-groups:
     type: fallback
     url: https://www.google.com/generate_204
     interval: 600
+    timeout: 5000
+    max-failed-times: 3
     lazy: false
     use: [ovo_ai, mj_ai, ovo, mj]
 
   - name: "📲 电报消息"
     type: select
-    proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
+    proxies: ["🔰 节点选择", "♻️ 稳定回退", "🎯 全球直连"]
     use: [ovo, mj]
 
   - name: "🎮 游戏平台"
     type: select
-    proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
+    proxies: [DIRECT, "🔰 节点选择", "♻️ 稳定回退"]
     use: [ovo, mj]
 
   - name: "Ⓜ️ 微软服务"
     type: select
-    proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
+    proxies: [DIRECT, "🔰 节点选择", "♻️ 稳定回退"]
     use: [ovo, mj]
 
   - name: "🍎 苹果服务"
     type: select
-    proxies: [DIRECT, "🔰 节点选择", "♻️ 自动选择"]
+    proxies: [DIRECT, "🔰 节点选择", "♻️ 稳定回退"]
     use: [ovo, mj]
 
   - name: "🐟 漏网之鱼"
     type: select
-    proxies: ["🔰 节点选择", "♻️ 自动选择", "🎯 全球直连"]
+    proxies: ["🔰 节点选择", "♻️ 稳定回退", "🎯 全球直连"]
     use: [ovo, mj]
 
 # Generic rules. The deployed phone used the larger rule list from its own

@@ -2,7 +2,7 @@
 
 在已 root 的 Android 手机上，以 Magisk 模块方式运行 mihomo，通过 `iptables` + `TPROXY` 接管代理流量：不创建 `VpnService`、不占用系统 VPN 槽位、不出现状态栏钥匙图标、不创建 tun 网卡。
 
-**默认采用应用白名单制**：只有白名单里的境外 App 才进入 mihomo；国内 App 以及其它未列入白名单的 App 在 iptables 层直接绕过，完全不经过代理内核。订阅节点支持多个机场、每天自动更新，主选择默认指向自动测速组，节点失效时自动切换。
+**默认采用应用白名单制**：只有白名单里的境外 App 才进入 mihomo；国内 App 以及其它未列入白名单的 App 在 iptables 层直接绕过，完全不经过代理内核。订阅节点支持多个机场、每天自动更新，主选择默认指向原生 `url-test` 低延迟自动（80ms 容差），同时提供原生 `fallback` 稳定回退、故障转移与手动锁定入口。
 
 > 本仓库不包含任何真实订阅链接、订阅 token、节点密码、API 密钥或设备上的实际应用白名单。真实凭据只应存在于手机的 `/data/adb/tproxy_meta/` 和本地被 `.gitignore` 忽略的 `build/`。
 
@@ -29,7 +29,7 @@ App socket
                  └─ mangle PREROUTING TPROXY → 127.0.0.1:7893（mihomo）
                       └─ mihomo mode: rule
                            ├─ 国内/私网规则 → DIRECT（从真实网卡发出）
-                           └─ 其余 → 🔰 节点选择 → ♻️ 自动选择 → 最低延迟存活节点
+                           └─ 其余 → 🔰 节点选择 → ⚡ 低延迟自动（url-test）或 ♻️ 稳定回退（fallback）
 
 白名单内 App 的 DNS：nat OUTPUT 重定向 53 → mihomo 127.0.0.1:1053（redir-host）
 非白名单 App 的 DNS：不重定向，系统原生解析
@@ -111,7 +111,7 @@ python scripts/render-config.py \
 
 > **从 v2.1.0 升级到 v2.1.1：** 新模块只接受带 provenance 标记的渲染产物。请用新版 `render-config.py` 重新生成 `runtime.yaml` 与 `secret` 并同时覆盖手机上的两个文件（可传 `--secret` 沿用旧 secret，或使用新随机值），再 `ctl.sh reload`。旧版无标记的 runtime 会被 preflight 拒绝，这是有意的 fail-closed 行为。
 
-模板不再写死作者当前订阅的完整节点名。主自动链路是 `🔰 节点选择 → ♻️ 自动选择`，其中 `♻️ 自动选择` 是 `fallback` 组，按顺序 `use: [ovo_stable, mj_stable, ovo, mj]`：前两个是按通用关键词 `优化/GPT/Reality/专线/Vless/Vmess/Trojan/Shadowsocks/WireGuard` 宽泛过滤的 provider 副本，后两个是始终存在、无名称过滤的主 provider。过滤放在 provider 级别而不是组 `filter`，因为真机同版本 mihomo 对空组过滤会合成一个 `COMPATIBLE` 直连占位节点，使外层 fallback 误以为可用；provider 副本匹配为空时贡献 0 个节点，组仍保留原始 `ovo/mj` 全部节点，实测自动回退到主节点池。interval 600 秒、`lazy: false`。provider 自身健康检查仍每 600 秒；未选用的故障转移组 interval 300 秒、负载均衡组 900 秒，均 `lazy: true`。兼容任意机场命名。
+模板不写死个人节点名。`🔰 节点选择` 是原生 `select`，提供三种入口：默认首项 `⚡ 低延迟自动` 是原生 `url-test`，`use: [ovo, mj]` 仅纳入未按名称过滤的原始 Provider；每个原始 Provider 自带的 `health-check`（300 秒、`gstatic/generate_204`）负责测速，组参数 `interval:300`、`tolerance:80`、`timeout:5000`、`max-failed-times:3`、`lazy:false`，只在另一节点比当前快超过 80ms 时切换，抑制几毫秒抖动。`♻️ 稳定回退` 是原生 `fallback`，`use: [ovo_stable, mj_stable, ovo, mj]`，当前节点正常时保持，失败/超时后按候选顺序选择第一个可用节点，不比较全体延迟；关键词只用于构造候选池，不证明节点质量。`🚥 故障转移` 是独立的原生 fallback，人工点选节点后为手动锁定。项目不实现自定义加权评分、不使用未确认支持的 `type: smart`；UI 仅展示内核最近测速延迟、可用状态与 60 秒刷新，不声称 ping、丢包率、带宽或 UDP 质量。
 
 > 订阅返回完整的 Clash 配置也能直接作为 provider：mihomo 会读取其中的 `proxies` 列表。实测一个订阅原始 43 条，剔除 2 条提示后剩 41 条；另一个原始 23 条，剔除 7 条后剩 16 条。
 
@@ -213,7 +213,7 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 
 ### Android 控制器 UI
 
-`dist/TProxyController-v1.4.1.apk` 是原生控制台（包名 `dev.tproxy.controller`，versionCode 14 / versionName 1.4.1，minSdk 26，targetSdk 35，约 81 KB，使用独立 release keystore 签名，仅侧载）。发布证书 SHA-256 指纹：`5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2`。仓库为公开仓库，代码、发布资产与文档均可公开访问。v1.4.1 起主页面、弹窗、列表及输入区的页面背景统一为纯白 `#FFFFFF`（仍保留浅蓝选中态、浅蓝状态胶囊、灰色细描边）。界面为白色背景 + 正蓝色（Royal Blue `#1D4ED8` / `#2563EB`）强调色、浅蓝选中态、深蓝文字的浅色卡片式单屏；v1.4.1 使用用户提供的蓝色放射图标，运行状态为独立绿色呼吸灯圆点（透明度与轻微缩放循环，暂停页面时停止动画）。
+`dist/TProxyController-v1.5.0.apk` 是原生控制台（包名 `dev.tproxy.controller`，versionCode 15 / versionName 1.5.0，minSdk 26，targetSdk 35，约 81 KB，使用独立 release keystore 签名，仅侧载）。发布证书 SHA-256 指纹：`5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2`。仓库为公开仓库，代码、发布资产与文档均可公开访问。v1.5.0 起主页面、弹窗、列表及输入区的页面背景统一为纯白 `#FFFFFF`（仍保留浅蓝选中态、浅蓝状态胶囊、灰色细描边）。界面为白色背景 + 正蓝色（Royal Blue `#1D4ED8` / `#2563EB`）强调色、浅蓝选中态、深蓝文字的浅色卡片式单屏；v1.5.0 使用用户提供的蓝色放射图标，运行状态为独立绿色呼吸灯圆点（透明度与轻微缩放循环，暂停页面时停止动画）。
 
 ```text
 ┌────────────────────────────────────────────┐
@@ -246,12 +246,12 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 
 - **关闭代理**：`ctl.sh mode off`，停止 mihomo、撤掉 iptables/ip rule、恢复 Private DNS 原值；其它 App 直连。
 - **分应用代理**：`ctl.sh mode whitelist`，`ENABLED=1 + APP_MODE=whitelist + PROXY_MODE=rule`，只有白名单 UID 进入 mihomo，未勾选 App 完全绕过。
-- **全局代理**：`ctl.sh mode global`，`ENABLED=1 + APP_MODE=all + PROXY_MODE=global`；先通过本机认证 API 把内置 `GLOBAL` 组绑定到 `🔰 节点选择 → ♻️ 自动选择`，再切换 global 模式，因此所有普通应用都走当前选中的代理出口。mihomo 自身、VPN App 等既有豁免仍保留。
+- **全局代理**：`ctl.sh mode global`，`ENABLED=1 + APP_MODE=all + PROXY_MODE=global`；先通过本机认证 API 把内置 `GLOBAL` 组绑定到 `🔰 节点选择`（其首项为 `⚡ 低延迟自动`），再切换 global 模式，因此所有普通应用都走当前选中的代理出口。mihomo 自身、VPN App 等既有豁免仍保留。
 - **白名单直接编辑**：后台用 PackageManager 读取已安装应用（含系统 App），显示图标、名称、包名并支持搜索和「仅看已选」；勾选/取消只改本地待保存状态，点击「保存并应用」才通过 stdin 写入 `ctl.sh ui-set-whitelist`，避免每点一次都重装规则。保存后立即重新计算 UID 规则；在全局/关闭模式下保存只更新白名单，不改变当前模式。
 - **快速状态**：`ctl.sh ui-status` 只读 state.conf/PID/文件计数，不调用 `cmd package list/query-services`，UI 打开和切换后的状态读取不等同于慢速完整 `status`。所有返回值不含 API Secret。
 - **当前节点与全部节点（v1.2.0 / 模块 v2.3.0）**：首页节点卡片显示 `🔰 节点选择` 沿 `now` 链解析出的实际主出口、归属地、协议、最近一次延迟、可用状态，以及独立的 AI 线路摘要；延迟颜色分档（≤180ms 正蓝色、≤400ms 橙色、更高红色），不可用/未测速单独标识。点击卡片打开全部真实代理节点窗口（不包含 Selector/Fallback 组和 DIRECT/REJECT 等内置项），每行显示地区旗帜、节点完整名称、协议、延迟、可用状态，并把当前主出口和 AI 出口排在前面、标注「当前」「AI」。节点信息每 60 秒自动刷新，模式切换后也会立即重读。`ctl.sh ui-nodes` 在后端用本机认证分别读取 `/proxies`（分组 `now` 链）与 `/providers/proxies`（仅 `vehicleType=HTTP` 的真实节点），原始响应只写入 600 私有临时文件并交给 `module/nodes.awk`；AWK 去重后重新生成仅含 `name/type/region/delay/alive` 的白名单 JSON，路径解析结果仅含 `group/selected/exit/type/region/delay/alive`。原始 JSON 的密码、UUID、Secret、Token、URL、额外字段都不会输出，临时 auth/两个响应文件用后即删。已用 Ace6 真实 API 响应验证输出 57 个节点，当前主出口 `日本JP-HY2`、归属地日本、Hysteria2、206ms。
-- **手动选择主节点（v1.4.1 / 模块 v2.5.0）**：点击首页当前节点卡片打开全部节点窗口，直接点击任意节点即可将其设为 `🔰 节点选择` 的当前主出口并清除旧连接，使现有 App 连接重新经新节点建立；窗口顶部提供「恢复自动选择 ↻」切回 `♻️ 自动选择`。目标节点名通过 stdin 交给 `ctl.sh ui-select-node`，后端仅允许修改固定主选择组，节点名经 JSON 转义并限制长度；不返回原始 API 响应。 v2.5.1 修复 Android toybox `tr` 多段八进制字符集误把 `-`、`_` 改为空格的问题，改为 AWK 逐字节过滤控制字符并保留节点名全部 ASCII 标点；失败时明确显示「节点已失效或不在主选择列表中」。
-- **机场订阅管理（v1.4.1 / 模块 v2.4.1）**：首页「机场订阅管理」入口打开管理窗口，列出机场名称、内部 ID、当前节点数/活跃数；每行提供「更新 / 检测」，顶部提供「全部更新并检测」、右上角「添加机场」、每行「删除」。添加时输入显示名称和完整 HTTPS Clash 订阅 URL，后端保存到 root-only 600 `airports.tsv`（id、名称、URL），URL 永不回显 UI/日志；删除至少保留一个机场；删除会移除该机场节点、稳定池与 AI 池 provider 缓存并重启内核。
+- **手动选择主节点（v1.5.0 / 模块 v2.5.0）**：点击首页当前节点卡片打开全部节点窗口，直接点击任意节点即可将其设为 `🔰 节点选择` 的当前主出口并清除旧连接，使现有 App 连接重新经新节点建立；窗口顶部提供选择原生策略组的入口：`⚡ 低延迟自动`（url-test，80ms 容差）、`♻️ 稳定回退`（fallback，按顺序故障回退）、`🛡 故障转移`；点选真实节点为手动锁定。当前策略在首页节点卡片上明确标注。目标节点名通过 stdin 交给 `ctl.sh ui-select-node`，后端仅允许修改固定主选择组，节点名经 JSON 转义并限制长度；不返回原始 API 响应。 v2.5.1 修复 Android toybox `tr` 多段八进制字符集误把 `-`、`_` 改为空格的问题，改为 AWK 逐字节过滤控制字符并保留节点名全部 ASCII 标点；失败时明确显示「节点已失效或不在主选择列表中」。
+- **机场订阅管理（v1.5.0 / 模块 v2.4.1）**：首页「机场订阅管理」入口打开管理窗口，列出机场名称、内部 ID、当前节点数/活跃数；每行提供「更新 / 检测」，顶部提供「全部更新并检测」、右上角「添加机场」、每行「删除」。添加时输入显示名称和完整 HTTPS Clash 订阅 URL，后端保存到 root-only 600 `airports.tsv`（id、名称、URL），URL 永不回显 UI/日志；删除至少保留一个机场；删除会移除该机场节点、稳定池与 AI 池 provider 缓存并重启内核。
 - 动态机场后端：`ctl.sh airports-list|airport-add|airport-delete|airport-refresh`。`airport-add` 只从 stdin 读取名称和 URL，生成 `air1` 等安全 ID；`airport-refresh <id>` 通过本机认证 API 依次 PUT 刷新原始、`_stable`、`_ai` 三个 provider（每个失败最多重试 3 次，单次 API 超时 20 秒），返回 `original/stable/ai` 三个独立 `{ok,attempts}` 状态与整体 `ok/full/refreshed`。UI 在全部成功时显示「全部成功 · 原始✓ 稳定✓ AI✓」，部分 provider 成功时显示「部分成功 · 原始… 稳定… AI…」，全部失败显示「全部失败」；原始 provider 失败时整体 `ok=false`，仅副本失败时整体仍可用但以警告色提示部分成功。`module/runtime.awk` 从 `module/runtime.static.yaml` 布局和 `airports.tsv` 重新生成完整 runtime（每个机场一个原始 provider + 稳定协议副本 + AI 地区副本，自动组/AI 组按注册顺序过滤副本优先、原始主 provider 最后兜底），新 runtime 先经语义校验和 mihomo `-t` 再替换，启动失败自动回滚 registry/runtime。首次管理时自动从现有 `ovo/mj` runtime 迁移注册表，旧 runtime 备份到 `runtime.pre-airports.bak`。
 - **订阅 URL 严格校验（v2.4.1）**：`scripts/render-config.py` 的 `validate_url()` 与设备端 `module/urlvalidate.awk` 使用同一规则，并经同一畸形矩阵测试：只接受 12–2048 字符的可打印 ASCII HTTPS URL；拒绝空主机、非法 DNS 标签/数字 IP/方括号 IPv6、非法或空端口、URL authority 内嵌用户名/密码、任何空白/控制字符、非 ASCII Unicode（含 U+200B/U+202E/U+2060/BOM 等格式字符）、反斜杠与非法标点、不完整 `%xx` 转义和占位符（`your-airport.example`、`YOUR_SUBSCRIPTION_TOKEN`、`__SUBSCRIPTION_URL`、`YOUR_TOKEN_HERE`、`REPLACE_WITH_`、`CHANGE_ME`、`PLACEHOLDER` 等）。设备端 URL 仅从 stdin 交给 AWK，不出现在校验器 argv。
 - **API Secret 传递与统一清理**：`runtime.awk` 不再接受 `-v secret=<值>`/环境/命令行 Secret，只接收 `secret_file` 路径并直接读取 root-only mode 600 的 Secret 文件，在 BEGIN 校验文件仅一行 32 位十六进制。`mihomo_curl_auth_config`、`mihomo_api_request`、`mihomo_nodes_snapshot`、`airports_commit_registry`（以及 API 代理和 `airports` 添加/删除临时注册表）全部把私有认证/响应/runtime/rollback 路径登记到统一临时文件管理器；正常返回按路径注销并删除，EXIT/HUP/INT/TERM trap 兜底清理，覆盖认证写入失败、curl/HTTP 失败、磁盘重定向失败、校验失败和信号中断。daemon 自带 trap 在 cleanup 开头调用同一清理器，uninstall hook 也清理残留。Host 回归用阻塞 gawk FIFO 读取 `/proc/<pid>/cmdline`，确认只有 Secret 文件路径、没有 32 位 Secret 字节。
@@ -268,14 +268,14 @@ cd controller-app
 # 输出 app/build/outputs/apk/release/app-release.apk
 ```
 
-当前 APK 位于公开仓库 Releases 的 `v2.5.1` 资产中，也可在本地 `dist/TProxyController-v1.4.1.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
+当前 APK 位于公开仓库 Releases 的 `v2.6.0` 资产中，也可在本地 `dist/TProxyController-v1.5.0.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
 
 ### 订阅更新与节点失效
 
 - 每个 provider `interval: 86400`：每天重新拉取；开机先使用本地缓存启动，后在后台按周期刷新。
 - 节点列表来自各机场的 `proxies`；缓存文件 `profiles/main/workdir/ovo_provider.yaml`、`mj_provider.yaml` 含节点密码，权限 600，不可提交或外传。
 - 手动刷新走 mihomo API `PUT /providers/proxies/<name>`，不断网、不重启内核。某机场临时返回 503 时，该 provider 保留上次缓存节点，其它 provider 不受影响，后续周期继续重试。
-- 主选择是 `♻️ 自动选择`（`fallback`）：先尝试宽泛稳定关键词 provider 副本 `ovo_stable/mj_stable`，再使用始终存在的原始 `ovo/mj` 主节点池；不依赖作者个人节点名称。官方 mihomo v1.19.35 实际运行中把所有副本过滤设为不匹配后，副本节点数均为0，主组自动选中原始池节点、共57个候选且无 `COMPATIBLE`。
+- 默认 `⚡ 低延迟自动` 是原生 `url-test`，候选为无过滤的原始 Provider，Provider 自带 health-check；`♻️ 稳定回退` 是原生 `fallback`：先尝试 `ovo_stable/mj_stable` 关键词副本，再按顺序使用原始 `ovo/mj`，只保证优先级容灾，不声称最低延迟或真实稳定性评分。官方 mihomo v1.19.35 实际运行中把所有副本过滤设为不匹配后，副本节点数均为0，主组自动选中原始池节点、共57个候选且无 `COMPATIBLE`。
 - **ChatGPT / OpenAI** 走 `🤖 人工智能`（`fallback`），顺序 `use: [ovo_ai, mj_ai, ovo, mj]`：前两个 provider 副本用通用地区词（新加坡/日本/台湾/美国/英国/德国/荷兰/加拿大/法国/韩国/澳洲/印度/印尼/马来西亚/泰国/越南及 SG/JP/TW/US/UK/DE/NL/CA/FR/KR/AU/IN/ID/MY/TH/VN 等）加稳定协议关键词宽泛匹配，排除香港/HY2 等不可用候选；后两个是原始主 provider 池，若 AI 副本为空或全部失效仍保有全部主节点，不会出现空组或 `COMPATIBLE`。官方 mihomo 实际运行已测 `chatgpt.com` HTTP 200、无令牌 OpenAI API HTTP 401；当前手机离线，仍运行上一版已验证 ChatGPT 的配置，待重连后部署本通用 provider 副本版本并做手机复测。
 - 订阅新增、删除或重命名节点后无需改配置；组只引用稳定组名并通过 `use` 自动纳入节点。
 - 订阅链接更换（token 重置）时：重新执行第 2、4 步渲染并覆盖 `runtime.yaml`，再 `ctl.sh reload`。
@@ -306,7 +306,7 @@ cd controller-app
 7. **IPv6/热点边界明确**：IPv4-only 拦截；白名单 App 的外部 IPv6 被 `ip6tables REJECT` 强制回落 IPv4，非白名单 IPv6 不变；不做 IPv6 代理；热点客户端流量不代理，状态 JSON 与文档明确标注。
 8. **启动/回滚/日志加固**：preflight 检查工具、`redact.awk`、状态、语义配置和 TPROXY 支持；任何启动/模式应用/规则失败都撤销半成品规则、停止进程并恢复 DNS；日志经外部 `redact.awk` 进程脱敏，API secret 用 `index()` 字面量替换而非正则；启动前等待 redactor 存活/归属健康检查，启动后再次确认，避免 FIFO 无 reader 阻塞；停止 redactor 前校验 `/proc/PID/cmdline` 归属，防止 PID 复用误杀；关闭继承锁 fd 防止 ctl 卡死。
 9. **工具链与测试**：`build_module.py` 对任何 mihomo 版本都要求 SHA-256（仅内置 v1.19.35，其他版本必须 `--sha256`）；`render-config.py` 默认 HTTPS-only；`refresh_sub.sh` 校验 provider 标识并加连接/总超时与重试；新增 host 测试与 Python 测试。
-10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；主 provider 之外增加通用关键词过滤副本 `ovo_stable/mj_stable/ovo_ai/mj_ai`；主选择和 AI 选择都是 fallback，顺序为“过滤副本优先、原始主 provider 池兜底”，不再写死作者节点名，也不依赖可能产生 `COMPATIBLE` 的空组过滤；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
+10. **多订阅与分流**：运行配置支持多个 HTTP `proxy-providers` 每天更新、自动排除伪节点；主 provider 之外增加通用关键词过滤副本 `ovo_stable/mj_stable/ovo_ai/mj_ai`；主自动提供原生 url-test 低延迟与 fallback 稳定回退双策略，AI 选择使用 fallback，顺序为“过滤副本优先、原始主 provider 池兜底”，不再写死作者节点名，也不依赖可能产生 `COMPATIBLE` 的空组过滤；默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
 
 ## 测试
 

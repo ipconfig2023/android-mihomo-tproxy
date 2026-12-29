@@ -646,7 +646,7 @@ PROBE="$HERE/cleanup_probe.sh"
 TRAPS_ROOT="$ROOT/traps"
 mkdir -p "$TRAPS_ROOT"
 cat > "$ROOT/trap-groups.json" <<'JSON'
-{"proxies":{"🔰 节点选择":{"type":"Selector","now":"n1"},"♻️ 自动选择":{"type":"Fallback","now":"n1"},"🤖 人工智能":{"type":"Fallback","now":"n1"}}}
+{"proxies":{"🔰 节点选择":{"type":"Selector","now":"n1"},"♻️ 稳定回退":{"type":"Fallback","now":"n1"},"🤖 人工智能":{"type":"Fallback","now":"n1"}}}
 JSON
 cat > "$ROOT/trap-providers.json" <<'JSON'
 {"providers":{"ovo":{"vehicleType":"HTTP","proxies":[{"name":"n1","type":"Vless","alive":true,"history":[{"delay":12}]}]}}}
@@ -777,7 +777,7 @@ ui=$(/bin/sh "$MOD/ctl.sh" ui-status)
 assert_no_sensitive "ctl ui-status" "$ui"
 printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="whitelist" and d["enabled"] is True and d["runtimeState"]=="active" and d["mihomoRunning"] is True and d["rulesIntact"] is True and d["whitelistCount"]==3; assert "secret" not in d'
 
-GROUPS_FIXTURE='{"proxies":{"DIRECT":{"alive":true,"history":[],"type":"Direct"},"🔰 节点选择":{"all":["♻️ 自动选择"],"now":"♻️ 自动选择","type":"Selector"},"♻️ 自动选择":{"all":["日本JP-HY2","US洛杉矶2X-Reality电信用"],"now":"日本JP-HY2","type":"Fallback"},"🤖 人工智能":{"now":"US洛杉矶2X-Reality电信用","type":"Fallback"}}}'
+GROUPS_FIXTURE='{"proxies":{"DIRECT":{"alive":true,"history":[],"type":"Direct"},"🔰 节点选择":{"all":["♻️ 稳定回退"],"now":"♻️ 稳定回退","type":"Selector"},"♻️ 稳定回退":{"all":["日本JP-HY2","US洛杉矶2X-Reality电信用"],"now":"日本JP-HY2","type":"Fallback"},"🤖 人工智能":{"now":"US洛杉矶2X-Reality电信用","type":"Fallback"}}}'
 PROVIDERS_FIXTURE='{"providers":{"default":{"vehicleType":"Compatible","proxies":[{"name":"SHOULD_NOT_OUTPUT","type":"Vless","alive":true}]},"ovo":{"name":"ovo","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":100,"time":"x"},{"delay":73,"time":"x"}],"name":"日本JP-HY2","type":"Hysteria2","password":"LEAK_PASSWORD","url":"vless://LEAK_URI"},{"alive":false,"history":[{"delay":0,"time":"x"}],"name":"US洛杉矶2X-Reality电信用","type":"Vless","uuid":"LEAK_UUID","secret":"LEAK_SECRET"},{"alive":true,"history":[{"delay":180,"time":"x"}],"name":"香港-优化","type":"Vmess","token":"LEAK_TOKEN"},{"alive":true,"history":[],"name":"新加坡-优化-GPT","type":"Vmess"},{"alive":false,"history":[],"name":"UnknownRegion","type":"Trojan"}]},"ovo_stable":{"name":"ovo_stable","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":999,"time":"x"}],"name":"日本JP-HY2","type":"Hysteria2","uuid":"LEAK_DUP"}]}}}'
 printf '%s' "$GROUPS_FIXTURE" > "$ROOT/groups.json"
 printf '%s' "$PROVIDERS_FIXTURE" > "$ROOT/providers.json"

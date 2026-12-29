@@ -107,7 +107,7 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 - `proxy: DIRECT`：拉订阅本身直连，避免依赖尚未选出的代理节点；
 - `path: ./<name>_provider.yaml`：缓存到 profile 的 workdir；
 - `header.User-Agent: clash.meta/1.19.35`：让机场返回 Clash YAML；
-- `health-check`：每 600 秒测 `https://www.gstatic.com/generate_204`（保留 provider 级存活状态；实测关闭它会让 url-test 在启动初期选中未验证节点，因此保持启用并降频到 10 分钟）；
+- `health-check`：原始 Provider 每 300 秒测 `https://www.gstatic.com/generate_204`；稳定/AI 关键词副本不另设健康检查。原始 Provider 的测速结果是原生 url-test/fallback 的依据。
 - `exclude-filter`：剔除「剩余流量 / 到期 / 重置 / 海外用户 / 纯IPV6」等伪节点。
 
 本机实测同时接入两个订阅：一个提供 16 个有效节点，另一个原始 43 条剔除 2 条提示后提供 41 个，共 57 个节点。所有组的 `use` 同时引用两个 provider；节点改名、增删后分组无需修改。
@@ -134,7 +134,8 @@ ovo_stable / mj_stable
 ovo_ai / mj_ai  见下节
 
 # 主自动组：过滤副本优先，原始主池永远最后兜底
-♻️ 自动选择  type=fallback  use=[ovo_stable, mj_stable, ovo, mj]
+⚡ 低延迟自动  type=url-test  use=[ovo, mj]  tolerance=80
+♻️ 稳定回退    type=fallback  use=[ovo_stable, mj_stable, ovo, mj]
   url=https://www.google.com/generate_204  interval=600  lazy=false
 ```
 
@@ -188,6 +189,14 @@ ovo_ai / mj_ai  provider 级 filter（同一个 URL，各自独立 path）
 - 控制器 `ui-select-node` 不带节点参数，节点名从 stdin 读取（限 256 字符，拒绝空值/换行），经 `json_escape` 构造 JSON body。
 - `ctl.sh` 获取操作锁并确认 mihomo 运行后，只向固定 UTF-8 编码路径 `/proxies/%F0%9F%94%B0%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9` 发送 `PUT {"name":"<节点>"}`；成功后再 `DELETE /connections`，让已有 TCP/UDP 会话重连到新出口。
 - 该 API 只接受主选择组中真实存在的节点或 `♻️ 自动选择` 组名；仅返回白名单状态 JSON，不泄漏原始 `/proxies` 响应或 Secret。Host 回归验证 stdin、固定路径、JSON body、恢复自动选择入口与旧连接清理。
+
+## v2.6.0 原生双自动策略
+
+- `♻️ 稳定回退`：mihomo 原生 `fallback`，按候选顺序选第一个可用节点，当前可用时保持；用于优先级容灾，不按全体延迟排序。
+- `⚡ 低延迟自动`：mihomo 原生 `url-test`，候选只来自原始未过滤 Provider，Provider 层 health-check 每 300 秒；`tolerance:80` 防止几毫秒抖动切换，`interval:300`、`timeout:5000`、`max-failed-times:3`、`lazy:false`。
+- `🛡 故障转移`：独立原生 fallback；`🔒 手动锁定`：点击真实节点设置为 `🔰 节点选择` 当前项，直到用户切换策略或节点。
+- 不实现自定义加权评分，不引入 `smart/uselightgbm` 等未确认字段；关键词副本只用于候选池筛选，不作为质量证明。UI 只显示内核返回的最近测速延迟/可用状态。
+- Host/Python 测试覆盖 fallback 顺序选择、url-test 选择较低延迟、tolerance 边界不切换、失败候选不保留，以及配置中原始 Provider 健康检查与组参数。
 
 ### 手动刷新订阅
 

@@ -70,7 +70,7 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual({p["proxy"] for p in cfg["proxy-providers"].values()}, {"DIRECT"})
         for name in ("ovo", "mj"):
             self.assertIs(cfg["proxy-providers"][name]["health-check"]["enable"], True)
-            self.assertEqual(cfg["proxy-providers"][name]["health-check"]["interval"], 600)
+            self.assertEqual(cfg["proxy-providers"][name]["health-check"]["interval"], 300)
         self.assertIs(cfg["tun"]["enable"], False)
         self.assertEqual(cfg["tproxy-port"], 7893)
         self.assertEqual(cfg["mixed-port"], 7890)
@@ -78,16 +78,23 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(cfg["external-controller"], "127.0.0.1:19093")
         self.assertEqual(cfg["mode"], "rule")
         self.assertEqual(cfg["find-process-mode"], "off", "YAML must keep the string off, not boolean false")
-        self.assertEqual(cfg["proxy-groups"][0]["proxies"][0], "♻️ 自动选择")
+        self.assertEqual(cfg["proxy-groups"][0]["proxies"][0], "⚡ 低延迟自动")
+        self.assertEqual(cfg["proxy-groups"][0]["proxies"][1], "♻️ 稳定回退")
         self.assertEqual(set(cfg["proxy-groups"][0]["use"]), {"ovo", "mj"})
         groups = {g["name"]: g for g in cfg["proxy-groups"]}
-        auto = groups["♻️ 自动选择"]
+        auto = groups["♻️ 稳定回退"]
         self.assertEqual(auto["type"], "fallback")
         self.assertEqual(auto["use"], ["ovo_stable", "mj_stable", "ovo", "mj"])
         self.assertNotIn("filter", auto, "filtering belongs to provider clones so unfiltered fallback is always present")
-        self.assertEqual(auto["interval"], 600)
+        self.assertEqual(auto["interval"], 300)
+        self.assertEqual((auto["timeout"], auto["max-failed-times"]), (5000, 3))
         self.assertIs(auto["lazy"], False)
-        self.assertEqual(auto["url"], "https://www.google.com/generate_204")
+        self.assertEqual(auto["url"], "https://www.gstatic.com/generate_204")
+        fast = groups["⚡ 低延迟自动"]
+        self.assertEqual(fast["type"], "url-test")
+        self.assertEqual(fast["use"], ["ovo", "mj"])
+        self.assertEqual((fast["url"], fast["interval"], fast["tolerance"], fast["timeout"], fast["max-failed-times"], fast["lazy"]), ("https://www.gstatic.com/generate_204", 300, 80, 5000, 3, False))
+        self.assertNotIn("ovo_stable", fast["use"])
         self.assertEqual(groups["🚥 故障转移"]["interval"], 300)
         self.assertIs(groups["🚥 故障转移"]["lazy"], True)
         self.assertEqual(groups["🎛 负载均衡"]["interval"], 900)
@@ -98,6 +105,7 @@ class RenderConfigTests(unittest.TestCase):
         self.assertNotIn("filter", ai)
         self.assertEqual(ai["interval"], 600)
         self.assertIs(ai["lazy"], False)
+        self.assertEqual((ai["timeout"], ai["max-failed-times"]), (5000, 3))
         # Filters must be broad/generic, containing neither complete author
         # node names nor an airport-specific exact match.
         providers = cfg["proxy-providers"]
@@ -138,8 +146,8 @@ class RenderConfigTests(unittest.TestCase):
         unrelated = ["RandomNode-01", "香港HK-HY2", "新加坡SG-HY2", "日本JP-A", "AnyTLS-Unknown"]
         self.assertTrue(all(rx.search(n) is None for rx in stable_rx for n in unrelated))
         self.assertTrue(all(rx.search(n) is None for rx in ai_rx for n in unrelated))
-        self.assertEqual(groups["♻️ 自动选择"]["type"], "fallback")
-        self.assertEqual(groups["♻️ 自动选择"]["use"][-2:], ["ovo", "mj"])
+        self.assertEqual(groups["♻️ 稳定回退"]["type"], "fallback")
+        self.assertEqual(groups["♻️ 稳定回退"]["use"][-2:], ["ovo", "mj"])
         self.assertEqual(groups["🤖 人工智能"]["type"], "fallback")
         self.assertEqual(groups["🤖 人工智能"]["use"][-2:], ["ovo", "mj"])
         # Provider-level filters on optional clones keep original ovo/mj
@@ -354,6 +362,47 @@ class BuildHardeningTests(unittest.TestCase):
         self.assertIn("SHA-256 mismatch", r.stdout + r.stderr)
 
 
+class AutoStrategyModelTests(unittest.TestCase):
+    """Executable specification of native mihomo fallback/url-test semantics.
+    The actual config is validated separately; this documents expected policy."""
+
+    @staticmethod
+    def fallback_pick(order, healthy):
+        for name in order:
+            if name in healthy:
+                return name
+        return None
+
+    @staticmethod
+    def url_test_pick(candidates, latencies, current=None, tolerance=80):
+        healthy = sorted((latencies[n], n) for n in candidates if latencies.get(n, 0) > 0)
+        if not healthy:
+            return None
+        best_delay, best_name = healthy[0]
+        if current in candidates and latencies.get(current, 0) > 0 and latencies[current] <= best_delay + tolerance:
+            return current
+        return best_name
+
+    def test_fallback_follows_priority_order_not_lowest_latency(self):
+        order = ["stable-keyword-A", "stable-keyword-B", "original-unbranded", "original-backup"]
+        latencies = {"stable-keyword-A": 180, "stable-keyword-B": 90, "original-unbranded": 30, "original-backup": 45}
+        self.assertEqual(self.fallback_pick(order, set(latencies)), "stable-keyword-A")
+        self.assertEqual(self.fallback_pick(order, {"stable-keyword-B", "original-unbranded", "original-backup"}), "stable-keyword-B")
+        self.assertIsNone(self.fallback_pick(order, set()))
+
+    def test_url_test_chooses_lowest_delay_and_tolerance_prevents_noise_switches(self):
+        candidates = ["stable-keyword-A", "stable-keyword-B", "original-unbranded"]
+        latencies = {"stable-keyword-A": 180, "stable-keyword-B": 90, "original-unbranded": 30}
+        self.assertEqual(self.url_test_pick(candidates, latencies), "original-unbranded")
+        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "stable-keyword-B")
+        latencies["original-unbranded"] = 10
+        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "stable-keyword-B")
+        latencies["original-unbranded"] = 9
+        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "original-unbranded")
+        latencies["stable-keyword-B"] = 0
+        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "original-unbranded")
+
+
 class StaticSecurityAssertions(unittest.TestCase):
     def read(self, name):
         return (ROOT / name).read_text(encoding="utf-8")
@@ -547,8 +596,11 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)", java)
         # All-nodes rows and the restore-auto action are interactive; target
         # names travel over stdin and only the built-in main selector changes.
-        for selection_marker in ("performNodeSelect(n.name, false)", "performNodeSelect(snap.auto.group, true)", 'runRoot(CTL + "ui-select-node", target + "\\n")', '"恢复自动选择 ↻"', "点击任意节点即可切换当前主线路"):
+        for selection_marker in ("performNodeSelect(n.name, false)", "addStrategyAction(strategies, dialog, snap.fast", "addStrategyAction(strategies, dialog, snap.auto", "addStrategyAction(strategies, dialog, snap.failover", 'runRoot(CTL + "ui-select-node", target + "\\n")', "⚡ 低延迟自动 · 原生 url-test，80ms 容差", "♻️ 稳定回退 · 原生 fallback，按顺序故障回退", "🛡 故障转移 · 当前节点失效才切换", "🔒 手动锁定", "strategyLabel", "按顺序故障回退", "URL测速"):
             self.assertIn(selection_marker, java)
+        # No custom composite scoring is exposed or used for routing.
+        for forbidden_scoring in ("综合分", "中位", "P95", "丢包/失败", "failRate", "consecutiveFailures", "weightedScore", "uselightgbm", "prefer-asn"):
+            self.assertNotIn(forbidden_scoring, java)
         self.assertIn("节点已失效或不在主选择列表", ctl)
         self.assertIn("节点已失效或不在主选择列表", java)
         # Android toybox tr octal ranges corrupted '-'/'_'; json_escape must
@@ -588,9 +640,17 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertEqual(cfg["find-process-mode"], "off")
         self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "air1", "ovo_stable", "mj_stable", "air1_stable", "ovo_ai", "mj_ai", "air1_ai"])
         groups = {g["name"]: g for g in cfg["proxy-groups"]}
-        self.assertEqual(groups["♻️ 自动选择"]["use"], ["ovo_stable", "mj_stable", "air1_stable", "ovo", "mj", "air1"])
+        self.assertEqual(groups["♻️ 稳定回退"]["use"], ["ovo_stable", "mj_stable", "air1_stable", "ovo", "mj", "air1"])
         self.assertEqual(groups["🤖 人工智能"]["use"], ["ovo_ai", "mj_ai", "air1_ai", "ovo", "mj", "air1"])
         self.assertEqual(groups["🔰 节点选择"]["use"], ["ovo", "mj", "air1"])
+        self.assertEqual(groups["🔰 节点选择"]["proxies"][:2], ["⚡ 低延迟自动", "♻️ 稳定回退"])
+        fast = groups["⚡ 低延迟自动"]
+        self.assertEqual((fast["type"], fast["use"]), ("url-test", ["ovo", "mj", "air1"]))
+        self.assertEqual((fast["interval"], fast["tolerance"], fast["timeout"], fast["max-failed-times"], fast["lazy"]), (300, 80, 5000, 3, False))
+        self.assertEqual(groups["♻️ 稳定回退"]["type"], "fallback")
+        self.assertEqual((groups["♻️ 稳定回退"]["timeout"], groups["♻️ 稳定回退"]["max-failed-times"]), (5000, 3))
+        self.assertEqual(groups["🚥 故障转移"]["type"], "fallback")
+        self.assertEqual(groups["🤖 人工智能"]["type"], "fallback")
         self.assertEqual(cfg["proxy-providers"]["air1"]["url"], "https://c.example/sub?token=DUMMY_C")
         self.assertEqual(cfg["proxy-providers"]["air1"]["path"], "./air1_provider.yaml")
         # Removing an airport is just generating from a registry without it.
@@ -607,7 +667,9 @@ class StaticSecurityAssertions(unittest.TestCase):
         cfg2 = yaml.safe_load(result2.stdout)
         self.assertNotIn("mj", cfg2["proxy-providers"])
         self.assertEqual(cfg2["proxy-groups"][1]["use"], ["ovo_stable", "ovo"])
-        self.assertEqual(cfg2["proxy-groups"][5]["use"], ["ovo_ai", "ovo"])
+        groups2 = {g["name"]: g for g in cfg2["proxy-groups"]}
+        self.assertEqual(groups2["⚡ 低延迟自动"]["use"], ["ovo"])
+        self.assertEqual(groups2["🤖 人工智能"]["use"], ["ovo_ai", "ovo"])
         airports = self.read("module/airports.sh")
         for marker in ("airport_add_from_stdin", "airport_delete", "airport_refresh", "airports_list_json"):
             self.assertIn(marker, airports)
@@ -644,8 +706,8 @@ class StaticSecurityAssertions(unittest.TestCase):
         groups_fixture = {
             "proxies": {
                 "DIRECT": {"alive": True, "history": [], "type": "Direct"},
-                "🔰 节点选择": {"all": ["♻️ 自动选择"], "now": "♻️ 自动选择", "type": "Selector"},
-                "♻️ 自动选择": {"all": ["日本JP-HY2", "US洛杉矶2X-Reality电信用"], "now": "日本JP-HY2", "type": "Fallback"},
+                "🔰 节点选择": {"all": ["♻️ 稳定回退"], "now": "♻️ 稳定回退", "type": "Selector"},
+                "♻️ 稳定回退": {"all": ["日本JP-HY2", "US洛杉矶2X-Reality电信用"], "now": "日本JP-HY2", "type": "Fallback"},
                 "🤖 人工智能": {"now": "US洛杉矶2X-Reality电信用", "type": "Fallback"},
             }
         }
@@ -702,7 +764,7 @@ class StaticSecurityAssertions(unittest.TestCase):
             self.skipTest("gawk unavailable for nodes.awk robustness test")
         groups = {"proxies": {
             "🔰 节点选择": {"type": "Selector", "now": "dup", "all": ["dup"]},
-            "♻️ 自动选择": {"type": "Fallback", "now": "empty-history-alive", "all": []},
+            "♻️ 稳定回退": {"type": "Fallback", "now": "empty-history-alive", "all": []},
             "🤖 人工智能": {"type": "Fallback", "now": "empty-history-dead", "all": []},
         }}
         weird = 'edge"quote\\slash\nline\ttab\bback\fform\x01controlz'
@@ -758,7 +820,7 @@ class StaticSecurityAssertions(unittest.TestCase):
         ]
         groups2 = {"proxies": {
             "🔰 节点选择": {"type": "Selector", "now": "pool-0000"},
-            "♻️ 自动选择": {"type": "Fallback", "now": "pool-0001"},
+            "♻️ 稳定回退": {"type": "Fallback", "now": "pool-0001"},
             "🤖 人工智能": {"type": "Fallback", "now": "pool-0002"},
         }}
         providers2 = {"providers": {"ovo": {"vehicleType": "HTTP", "proxies": huge_nodes}}}

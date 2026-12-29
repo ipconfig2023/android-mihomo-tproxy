@@ -57,7 +57,7 @@ function emit_provider(key, url, pathbase, health, filter) {
     print "    health-check:"
     print "      enable: true"
     print "      url: https://www.gstatic.com/generate_204"
-    print "      interval: 600"
+    print "      interval: 300"
   }
   print "    exclude-filter: \"剩余|到期|重置|海外用户|纯IPV6\""
   if (filter != "") print "    filter: \"" esc(filter) "\""
@@ -70,17 +70,30 @@ function emit_originals(indent) {
 function emit_groups(   i) {
   print "- name: \"🔰 节点选择\""
   print "  type: select"
-  print "  proxies: [\"♻️ 自动选择\", \"🚥 故障转移\", \"🎯 全球直连\", \"🎛 负载均衡\"]"
+  print "  proxies: [\"⚡ 低延迟自动\", \"♻️ 稳定回退\", \"🚥 故障转移\", \"🎯 全球直连\", \"🎛 负载均衡\"]"
   print "  use:"
   emit_originals("  - ")
 
-  print "- name: \"♻️ 自动选择\""
+  print "- name: \"♻️ 稳定回退\""
   print "  type: fallback"
-  print "  url: https://www.google.com/generate_204"
-  print "  interval: 600"
+  print "  url: https://www.gstatic.com/generate_204"
+  print "  interval: 300"
   print "  lazy: false"
+  print "  timeout: 5000"
+  print "  max-failed-times: 3"
   print "  use:"
   for (i = 1; i <= ID_COUNT; i++) print "  - " IDS[i] "_stable"
+  emit_originals("  - ")
+
+  print "- name: \"⚡ 低延迟自动\""
+  print "  type: url-test"
+  print "  url: https://www.gstatic.com/generate_204"
+  print "  interval: 300"
+  print "  tolerance: 80"
+  print "  timeout: 5000"
+  print "  max-failed-times: 3"
+  print "  lazy: false"
+  print "  use:"
   emit_originals("  - ")
 
   print "- name: \"🎯 全球直连\""
@@ -94,6 +107,8 @@ function emit_groups(   i) {
   print "  url: https://www.gstatic.com/generate_204"
   print "  interval: 300"
   print "  lazy: true"
+  print "  timeout: 5000"
+  print "  max-failed-times: 3"
   print "  use:"
   emit_originals("  - ")
 
@@ -111,37 +126,39 @@ function emit_groups(   i) {
   print "  url: https://www.google.com/generate_204"
   print "  interval: 600"
   print "  lazy: false"
+  print "  timeout: 5000"
+  print "  max-failed-times: 3"
   print "  use:"
   for (i = 1; i <= ID_COUNT; i++) print "  - " IDS[i] "_ai"
   emit_originals("  - ")
 
   print "- name: \"📲 电报消息\""
   print "  type: select"
-  print "  proxies: [\"🔰 节点选择\", \"♻️ 自动选择\", \"🎯 全球直连\"]"
+  print "  proxies: [\"🔰 节点选择\", \"♻️ 稳定回退\", \"🎯 全球直连\"]"
   print "  use:"
   emit_originals("  - ")
 
   print "- name: \"🎮 游戏平台\""
   print "  type: select"
-  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 自动选择\"]"
+  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
   print "  use:"
   emit_originals("  - ")
 
   print "- name: \"Ⓜ️ 微软服务\""
   print "  type: select"
-  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 自动选择\"]"
+  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
   print "  use:"
   emit_originals("  - ")
 
   print "- name: \"🍎 苹果服务\""
   print "  type: select"
-  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 自动选择\"]"
+  print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
   print "  use:"
   emit_originals("  - ")
 
   print "- name: \"🐟 漏网之鱼\""
   print "  type: select"
-  print "  proxies: [\"🔰 节点选择\", \"♻️ 自动选择\", \"🎯 全球直连\"]"
+  print "  proxies: [\"🔰 节点选择\", \"♻️ 稳定回退\", \"🎯 全球直连\"]"
   print "  use:"
   emit_originals("  - ")
 }

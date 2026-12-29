@@ -13,7 +13,7 @@ END {
   parse_providers_document()
   if (GROUP_COUNT == 0 || NODE_COUNT == 0) exit 4
 
-  printf "{\"main\":%s,\"auto\":%s,\"ai\":%s,\"providers\":[", route_json("🔰 节点选择"), route_json("♻️ 自动选择"), route_json("🤖 人工智能")
+  printf "{\"main\":%s,\"auto\":%s,\"fast\":%s,\"failover\":%s,\"ai\":%s,\"providers\":[", route_json("🔰 节点选择"), route_json("♻️ 稳定回退"), route_json("⚡ 低延迟自动"), route_json("🚥 故障转移"), route_json("🤖 人工智能")
   psep = ""
   for (i = 1; i <= PROVIDER_ORDER_COUNT; i++) {
     p = PROVIDER_NAMES[i]

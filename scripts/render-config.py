@@ -182,8 +182,12 @@ def main() -> int:
             sys.exit(f"provider {name} egress must stay DIRECT")
     if cfg.get("tun", {}).get("enable") is not False:
         sys.exit("tun must stay disabled for the no-VPN-slot design")
-    if cfg["proxy-groups"][0].get("proxies", [None])[0] != "♻️ 自动选择":
-        sys.exit("primary selector default must be the automatic group")
+    primary = cfg["proxy-groups"][0].get("proxies", [None, None])
+    if primary[:2] != ["⚡ 低延迟自动", "♻️ 稳定回退"]:
+        sys.exit("primary selector must offer native low-latency url-test then stable fallback")
+    groups_by_name = {g.get("name"): g for g in cfg["proxy-groups"]}
+    if groups_by_name["⚡ 低延迟自动"].get("type") != "url-test" or groups_by_name["♻️ 稳定回退"].get("type") != "fallback":
+        sys.exit("automatic groups must remain native url-test and fallback")
 
     rendered = yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False, default_flow_style=False, width=100000)
     if "__SUBSCRIPTION_URL" in rendered or "__API_SECRET__" in rendered:

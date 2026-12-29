@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
     private TextView emptyView;
     private AppAdapter adapter;
     private LinearLayout nodeCard;
+    private TextView nodeLabelView;
     private TextView nodeRegionView;
     private TextView nodeNameView;
     private TextView nodeDelayView;
@@ -421,8 +422,8 @@ public class MainActivity extends Activity {
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView label = textView("当前节点", 12, MUTED, false);
-        top.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        nodeLabelView = textView("当前节点", 12, MUTED, false);
+        top.addView(nodeLabelView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         nodeAllLink = textView("全部节点 ›", 12, ACCENT, true);
         top.addView(nodeAllLink);
         nodeCard.addView(top);
@@ -612,9 +613,22 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static String strategyLabel(RouteInfo main) {
+        String selected = main == null || main.selected == null ? "" : main.selected;
+        if ("♻️ 稳定回退".equals(selected)) return "♻️ 稳定回退（按顺序故障回退）";
+        if ("♻️ 自动选择".equals(selected)) return "♻️ 稳定回退（按顺序故障回退）";
+        if ("⚡ 低延迟自动".equals(selected)) return "⚡ 低延迟自动（URL测速）";
+        if ("🚥 故障转移".equals(selected)) return "🛡 故障转移";
+        if ("🎯 全球直连".equals(selected)) return "🎯 全球直连";
+        if ("🎛 负载均衡".equals(selected)) return "🎛 负载均衡";
+        return "🔒 手动锁定";
+    }
+
     private void renderNodeCard() {
         if (nodeCard == null || nodeRegionView == null) return;
         if ("off".equals(currentMode) && "stopped".equals(runtimeState)) {
+            nodeLabelView.setText("当前节点");
+            nodeLabelView.setTextColor(MUTED);
             nodeRegionView.setText("代理已关闭");
             nodeRegionView.setTextColor(MUTED);
             nodeNameView.setText("启动代理后显示当前出口节点");
@@ -630,6 +644,8 @@ public class MainActivity extends Activity {
         }
         NodeSnapshot snap = nodeSnapshot;
         if (snap == null || snap.main == null || snap.main.exit.isEmpty()) {
+            nodeLabelView.setText("当前节点");
+            nodeLabelView.setTextColor(MUTED);
             nodeRegionView.setText("读取节点信息…");
             nodeRegionView.setTextColor(TEXT);
             nodeNameView.setText("需要模块 2.3.0+ 与 Root 权限");
@@ -642,6 +658,8 @@ public class MainActivity extends Activity {
             return;
         }
         RouteInfo main = snap.main;
+        nodeLabelView.setText(strategyLabel(main));
+        nodeLabelView.setTextColor(ACCENT);
         nodeRegionView.setTextColor(TEXT);
         nodeRegionView.setText(flagFor(main.region) + " " + main.region);
         nodeNameView.setText(main.exit);
@@ -731,11 +749,24 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void performNodeSelect(final String target, final boolean restoreAuto) {
+    private void addStrategyAction(LinearLayout parent, Dialog dialog, String target, String label) {
+        if (target == null || target.isEmpty()) return;
+        TextView action = textView(label, 12, ACCENT, true);
+        action.setPadding(0, dp(6), 0, dp(3));
+        action.setClickable(true);
+        action.setFocusable(true);
+        action.setOnClickListener(v -> {
+            dialog.dismiss();
+            performNodeSelect(target, true);
+        });
+        parent.addView(action);
+    }
+
+    private void performNodeSelect(final String target, final boolean strategyChoice) {
         if (nodeSelecting) return;
         if (target == null || target.trim().isEmpty()) return;
         nodeSelecting = true;
-        Toast.makeText(this, restoreAuto ? "正在恢复自动选择…" : "正在切换节点…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, strategyChoice ? "正在切换策略…" : "正在锁定节点…", Toast.LENGTH_SHORT).show();
         executor.execute(() -> {
             RootResult r = runRoot(CTL + "ui-select-node", target + "\n");
             JSONObject result = extractJson(r.output);
@@ -752,7 +783,7 @@ public class MainActivity extends Activity {
                 }
                 if (status != null) applyStatus(status);
                 if (ok) {
-                    Toast.makeText(this, restoreAuto ? "已恢复自动选择" : "已切换当前节点：" + target, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, strategyChoice ? "已切换策略：" + target : "已手动锁定节点：" + target, Toast.LENGTH_SHORT).show();
                 } else {
                     Toast.makeText(this, error, Toast.LENGTH_LONG).show();
                 }
@@ -783,20 +814,18 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(6);
         header.addView(sub, subLp);
-        TextView hint = textView("点击任意节点即可切换当前主线路；延迟为最近一次测速结果，每 60 秒自动刷新。", 10, MUTED, false);
+        TextView hint = textView("点击节点=手动锁定主出口；下方可选择原生自动策略。延迟为最近一次URL测速结果，每60秒刷新显示。", 10, MUTED, false);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hintLp.topMargin = dp(4);
         header.addView(hint, hintLp);
-        if (snap.auto != null && snap.auto.group != null && !snap.auto.group.isEmpty()) {
-            TextView autoAction = textView("恢复自动选择 ↻", 12, ACCENT, true);
-            autoAction.setPadding(0, dp(8), dp(8), dp(4));
-            autoAction.setClickable(true);
-            autoAction.setOnClickListener(v -> {
-                dialog.dismiss();
-                performNodeSelect(snap.auto.group, true);
-            });
-            header.addView(autoAction);
-        }
+        LinearLayout strategies = new LinearLayout(this);
+        strategies.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams strategiesLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        strategiesLp.topMargin = dp(6);
+        header.addView(strategies, strategiesLp);
+        addStrategyAction(strategies, dialog, snap.fast == null ? null : snap.fast.group, "⚡ 低延迟自动 · 原生 url-test，80ms 容差");
+        addStrategyAction(strategies, dialog, snap.auto == null ? null : snap.auto.group, "♻️ 稳定回退 · 原生 fallback，按顺序故障回退");
+        addStrategyAction(strategies, dialog, snap.failover == null ? null : snap.failover.group, "🛡 故障转移 · 当前节点失效才切换");
         box.addView(header);
 
         List<NodeInfo> sorted = new ArrayList<>(snap.nodes);
@@ -943,6 +972,8 @@ public class MainActivity extends Activity {
             NodeSnapshot s = new NodeSnapshot();
             s.main = parseRoute(root.optJSONObject("main"));
             s.auto = parseRoute(root.optJSONObject("auto"));
+            s.fast = parseRoute(root.optJSONObject("fast"));
+            s.failover = parseRoute(root.optJSONObject("failover"));
             s.ai = parseRoute(root.optJSONObject("ai"));
             if (s.main == null) return null;
             s.providers = new ArrayList<>();
@@ -1860,6 +1891,8 @@ public class MainActivity extends Activity {
     private static class NodeSnapshot {
         RouteInfo main;
         RouteInfo auto;
+        RouteInfo fast;
+        RouteInfo failover;
         RouteInfo ai;
         List<NodeInfo> nodes;
         List<ProviderStat> providers;
