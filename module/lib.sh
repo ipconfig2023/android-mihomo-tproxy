@@ -70,6 +70,61 @@ UID_MAP_READY=0
 UID_MAP_BUILT_AT=0
 runtime_semantic_error=""
 
+# Unified transient-file cleanup registry. Functions register every private
+# auth/API/runtime/rollback path before creating it; explicit cleanup removes
+# only that operation's paths, while EXIT/HUP/INT/TERM traps remove all still
+# registered paths. This also covers failed redirections, partial writes,
+# chmod failures and signals arriving during an external command.
+TPROXY_TEMP_PATHS=""
+tproxy_temp_register() {
+  for _tpr_path in "$@"; do
+    [ -n "$_tpr_path" ] || continue
+    case "
+$TPROXY_TEMP_PATHS" in
+      *"
+$_tpr_path
+"*) ;;
+      *) TPROXY_TEMP_PATHS="${TPROXY_TEMP_PATHS}${_tpr_path}
+" ;;
+    esac
+  done
+  return 0
+}
+
+tproxy_temp_cleanup() {
+  _tpc_old="$TPROXY_TEMP_PATHS"
+  _tpc_new=""
+  _tpc_rc=0
+  while IFS= read -r _tpc_path; do
+    [ -n "$_tpc_path" ] || continue
+    _tpc_match=0
+    if [ "$#" -eq 0 ]; then
+      _tpc_match=1
+    else
+      for _tpc_want in "$@"; do
+        [ "$_tpc_path" = "$_tpc_want" ] && _tpc_match=1
+      done
+    fi
+    if [ "$_tpc_match" = 1 ]; then
+      rm -f -- "$_tpc_path" 2>/dev/null || _tpc_rc=1
+    else
+      _tpc_new="${_tpc_new}${_tpc_path}
+"
+    fi
+  done <<EOF
+$_tpc_old
+EOF
+  TPROXY_TEMP_PATHS="$_tpc_new"
+  return "$_tpc_rc"
+}
+
+tproxy_install_cleanup_traps() {
+  trap 'tproxy_temp_cleanup' EXIT
+  trap 'tproxy_temp_cleanup; trap - EXIT HUP INT TERM; exit 129' HUP
+  trap 'tproxy_temp_cleanup; trap - EXIT HUP INT TERM; exit 130' INT
+  trap 'tproxy_temp_cleanup; trap - EXIT HUP INT TERM; exit 143' TERM
+}
+
 TPROXY_PORT=7893
 MIXED_PORT=7890
 DNS_PORT=1053
@@ -756,11 +811,21 @@ validate_runtime_semantics() {
 # curl argv (/proc/PID/cmdline) and is not visible via process listings.
 mihomo_curl_auth_config() {
   _auth_path="$1"
-  [ -s "$SECRET_FILE" ] || return 1
+  tproxy_temp_register "$_auth_path"
+  [ -s "$SECRET_FILE" ] || { tproxy_temp_cleanup "$_auth_path" || true; return 1; }
   _sec=$(cat "$SECRET_FILE" 2>/dev/null)
-  api_secret_valid "$_sec" || return 1
-  (umask 077; printf 'header = "Authorization: Bearer %s"\n' "$_sec" > "$_auth_path") || return 1
-  chmod 600 "$_auth_path" 2>/dev/null || return 1
+  api_secret_valid "$_sec" || { _sec=""; tproxy_temp_cleanup "$_auth_path" || true; return 1; }
+  if ! (umask 077; printf 'header = "Authorization: Bearer %s"\n' "$_sec" > "$_auth_path"); then
+    _sec=""
+    tproxy_temp_cleanup "$_auth_path" || true
+    return 1
+  fi
+  _sec=""
+  if ! chmod 600 "$_auth_path" 2>/dev/null; then
+    tproxy_temp_cleanup "$_auth_path" || true
+    return 1
+  fi
+  return 0
 }
 
 # Read-only node snapshot for the controller UI. The raw /proxies response is
@@ -773,7 +838,11 @@ mihomo_nodes_snapshot() {
   _nodes_groups="$RUNDIR/nodes-groups.$$.json"
   _nodes_providers="$RUNDIR/nodes-providers.$$.json"
   _auth_cfg="$RUNDIR/nodes-auth.$$.cfg"
-  mihomo_curl_auth_config "$_auth_cfg" || return 1
+  tproxy_temp_register "$_auth_cfg" "$_nodes_groups" "$_nodes_providers"
+  if ! mihomo_curl_auth_config "$_auth_cfg"; then
+    tproxy_temp_cleanup "$_auth_cfg" "$_nodes_groups" "$_nodes_providers" || true
+    return 1
+  fi
   _code_groups=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-10}" \
     --config "$_auth_cfg" -o "$_nodes_groups" -w '%{http_code}' \
     "http://127.0.0.1:${API_PORT}/proxies" 2>/dev/null)
@@ -787,7 +856,7 @@ mihomo_nodes_snapshot() {
      && [ "$_rc_providers" = 0 ] && [ "$_code_providers" = "200" ] && [ -s "$_nodes_providers" ]; then
     if "$BUSYBOX" awk -f "$MODDIR/nodes.awk" "$_nodes_groups" "$_nodes_providers"; then rc=0; fi
   fi
-  rm -f "$_auth_cfg" "$_nodes_groups" "$_nodes_providers"
+  tproxy_temp_cleanup "$_auth_cfg" "$_nodes_groups" "$_nodes_providers" || true
   return "$rc"
 }
 
@@ -799,7 +868,11 @@ mihomo_api_request() {
   [ -x "$CURL_BIN" ] || return 1
   _out="$RUNDIR/api.out"
   _auth_cfg="$RUNDIR/api-auth.$$.cfg"
-  mihomo_curl_auth_config "$_auth_cfg" || return 1
+  tproxy_temp_register "$_auth_cfg" "$_out"
+  if ! mihomo_curl_auth_config "$_auth_cfg"; then
+    tproxy_temp_cleanup "$_auth_cfg" "$_out" || true
+    return 1
+  fi
   if [ -n "$_body" ]; then
     _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-5}" --config "$_auth_cfg" -o "$_out" -w '%{http_code}' \
       -X "$_method" -H 'Content-Type: application/json' \
@@ -811,7 +884,7 @@ mihomo_api_request() {
       "http://127.0.0.1:${API_PORT}${_path}" 2>/dev/null)
     _rc=$?
   fi
-  rm -f "$_auth_cfg" "$_out"
+  tproxy_temp_cleanup "$_auth_cfg" "$_out" || true
   [ "$_rc" = 0 ] || return 1
   case "$_code" in 200|204) return 0;; *) return 1;; esac
 }
@@ -881,7 +954,11 @@ mihomo_api_proxy() {
   [ -s "$SECRET_FILE" ] && [ -x "$CURL_BIN" ] || return 1
   _resp="$RUNDIR/api-response.$$.out"
   _auth_cfg="$RUNDIR/api-auth.$$.cfg"
-  mihomo_curl_auth_config "$_auth_cfg" || return 1
+  tproxy_temp_register "$_auth_cfg" "$_resp"
+  if ! mihomo_curl_auth_config "$_auth_cfg"; then
+    tproxy_temp_cleanup "$_auth_cfg" "$_resp" || true
+    return 1
+  fi
   _code=$("$CURL_BIN" -sS --connect-timeout 2 --max-time "${API_TIMEOUT:-15}" \
     --config "$_auth_cfg" -o "$_resp" -w '%{http_code}' \
     -X "$_method" \
@@ -901,7 +978,7 @@ mihomo_api_proxy() {
       *) rc=1 ;;
     esac
   fi
-  rm -f "$_auth_cfg" "$_resp"
+  tproxy_temp_cleanup "$_auth_cfg" "$_resp" || true
   return "$rc"
 }
 
@@ -1336,3 +1413,8 @@ reconcile() {
   fi
   set_runtime active
 }
+
+# Scripts that source lib.sh get unified cleanup traps. service.sh installs
+# its own daemon lifecycle traps afterwards and calls tproxy_temp_cleanup from
+# its cleanup handler, so it is covered as well.
+tproxy_install_cleanup_traps

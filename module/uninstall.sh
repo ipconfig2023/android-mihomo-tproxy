@@ -4,6 +4,7 @@
 # unset/global dpid: stop_daemon() reads and validates the PID itself.
 MODDIR=${0%/*}
 . "$MODDIR/lib.sh"
+. "$MODDIR/airports.sh"
 
 stop_daemon "${UNINSTALL_GRACE:-10}"
 
@@ -20,4 +21,8 @@ else
   cleanup_runtime_locked
   rm -f "$DAEMON_PIDFILE"
 fi
+# Airport subscription backups/registry are sensitive root-only state. They
+# persist across normal updates/operations but are explicitly removed on
+# module uninstall, along with any interrupted-operation temp files.
+cleanup_uninstall_airport_state
 exit 0

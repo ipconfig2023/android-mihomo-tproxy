@@ -13,6 +13,9 @@ cleanup() {
   reason="${1:-EXIT}"
   # Disable all traps first so `exit` from cleanup cannot recurse.
   trap - EXIT TERM INT HUP
+  # Remove any operation-owned auth/API/runtime/rollback temp files still
+  # registered when the daemon is interrupted.
+  tproxy_temp_cleanup || true
   [ "$CLEANUP_DONE" = 1 ] && return 0
   CLEANUP_DONE=1
   log_msg "daemon cleanup triggered ($reason)"

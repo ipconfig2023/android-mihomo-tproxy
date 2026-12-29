@@ -1,0 +1,13 @@
+#!/bin/sh
+# Host-only hanging HTTP client for signal cleanup tests. It creates a partial
+# private response then blocks long enough for the parent to deliver TERM.
+out=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$arg"; prev=""; continue; fi
+  [ "$arg" = "-o" ] && prev="-o"
+done
+if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then printf 'PARTIAL_RESPONSE' > "$out"; fi
+if [ -n "${MOCK_READY_FILE:-}" ]; then : > "$MOCK_READY_FILE"; fi
+sleep 3
+exit 0

@@ -29,7 +29,18 @@ try:
 except ImportError:
     sys.exit("PyYAML is required: python -m pip install pyyaml")
 
-PLACEHOLDERS = ("your-airport.example", "YOUR_SUBSCRIPTION_TOKEN", "__SUBSCRIPTION_URL")
+PLACEHOLDERS = (
+    "YOUR-AIRPORT.EXAMPLE",
+    "YOUR_SUBSCRIPTION_TOKEN",
+    "__SUBSCRIPTION_URL",
+    "YOUR_SUBSCRIPTION_URL",
+    "YOUR_TOKEN_HERE",
+    "REPLACE_WITH_",
+    "CHANGE_ME",
+    "PLACEHOLDER",
+    "SUBSCRIPTION_TOKEN_HERE",
+)
+MAX_URL_LEN = 2048
 RUNTIME_MARKER = "# tproxy-runtime: generated-by-render-config-v1"
 
 
@@ -65,13 +76,24 @@ def _valid_hostname(host: str) -> bool:
 def validate_url(value: str, label: str, allow_http: bool = False) -> str:
     if not value:
         sys.exit(f"Missing {label}")
-    if value != value.strip():
-        sys.exit(f"{label} contains leading/trailing whitespace")
+    if len(value) < 12 or len(value) > MAX_URL_LEN:
+        sys.exit(f"{label} length must be between 12 and {MAX_URL_LEN} characters")
+    # Strict RFC3986 ASCII only. This rejects leading/trailing/internal
+    # whitespace, C0/C1 controls, DEL, non-ASCII IDNs, BOM and Unicode format
+    # characters (Cf/Cs) before urlsplit can normalise them.
     for ch in value:
-        if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
-            sys.exit(f"{label} contains whitespace or control characters")
-    if "\\" in value:
-        sys.exit(f"{label} contains a backslash")
+        if not (0x21 <= ord(ch) <= 0x7E):
+            category = unicodedata.category(ch)
+            if category == "Cf":
+                sys.exit(f"{label} contains Unicode format characters")
+            sys.exit(f"{label} contains whitespace, control characters or non-ASCII characters")
+    if any(ch in value for ch in '"<>\\^`{|}'):
+        sys.exit(f"{label} contains a backslash or forbidden URL character")
+    if any(not re.fullmatch(r"%[0-9A-Fa-f]{2}", value[i:i + 3]) for i, ch in enumerate(value) if ch == "%"):
+        sys.exit(f"{label} contains an invalid percent escape")
+    upper_value = value.upper()
+    if any(marker in upper_value for marker in PLACEHOLDERS):
+        sys.exit(f"{label} still looks like a placeholder")
     try:
         parts = urlsplit(value)
         host = parts.hostname
@@ -90,8 +112,6 @@ def validate_url(value: str, label: str, allow_http: bool = False) -> str:
         sys.exit(f"{label} contains an empty port")
     if parts.username is not None or parts.password is not None:
         sys.exit(f"{label} must not embed credentials in the URL authority")
-    if any(marker in value for marker in PLACEHOLDERS):
-        sys.exit(f"{label} still looks like a placeholder")
     return value
 
 

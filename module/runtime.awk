@@ -1,7 +1,9 @@
 # Generate a complete mihomo runtime from:
 #   file 1: airports.tsv  (id <TAB> display name <TAB> subscription URL)
 #   file 2: runtime.static.yaml layout with provider/group placeholder lines
-#   -v secret=<32 hex device API secret>
+#   -v secret_file=<path to the root-only mode-600 secret file>
+# The API secret is read directly from that file inside AWK. It is never placed
+# in -v assignments, environment variables, shell arguments or process argv.
 # Only validated IDs/URLs from the root-only registry are emitted. Output is a
 # newly built allowlisted runtime; no credentials are printed to stdout.
 FNR == 1 { FILE_COUNT++ }
@@ -15,7 +17,7 @@ FILE_COUNT == 1 {
 FILE_COUNT == 2 {
   if ($0 == "# __TPROXY_PROVIDERS__") { emit_providers(); next }
   if ($0 == "# __TPROXY_GROUPS__") { emit_groups(); next }
-  if ($0 ~ /^secret:[ \t]*/) { print "secret: \"" esc(secret) "\""; next }
+  if ($0 ~ /^secret:[ \t]*/) { print "secret: \"" SECRET "\""; next }
   print
 }
 END { if (ID_COUNT == 0) exit 1 }
@@ -145,6 +147,15 @@ function emit_groups(   i) {
 }
 
 BEGIN {
+  if (secret_file == "") exit 20
+  line = ""
+  if ((getline line < secret_file) <= 0) { close(secret_file); exit 21 }
+  extra = ""
+  extra_rc = getline extra < secret_file
+  close(secret_file)
+  if (extra_rc > 0) exit 22
+  if (line !~ /^[0-9A-Fa-f]{32}$/) exit 23
+  SECRET = line
   STABLE_FILTER = "(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)"
   AI_FILTER = "(?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))"
 }

@@ -42,7 +42,7 @@ function skip_ws() {
   }
 }
 
-function pstr(   out, c, e) {
+function pstr(   out, c, e, hex4, cp) {
   out = ""; P++
   while (P <= N) {
     c = substr(S, P, 1)
@@ -54,7 +54,12 @@ function pstr(   out, c, e) {
       else if (e == "t") out = out "\t"
       else if (e == "b") out = out "\b"
       else if (e == "f") out = out "\f"
-      else if (e == "u") { out = out "\\u" substr(S, P, 4); P += 4 }
+      else if (e == "u") {
+        hex4 = substr(S, P, 4); P += 4
+        cp = hexval4(hex4)
+        if (cp >= 0 && cp <= 127) out = out sprintf("%c", cp)
+        else out = out "\\u" hex4
+      }
       else out = out e
     } else { out = out c; P++ }
   }
@@ -203,17 +208,43 @@ function parse_provider_value(val, pkey,   saveS, saveP, saveN, key, c, start, o
   S = saveS; P = saveP; N = saveN
 }
 
-function get_str(obj, key,   pat, t, out, c, i) {
+function get_str(obj, key,   pat, t, out, c, i, e, hex4, cp) {
   pat = "\"" key "\"[ \t\r\n]*:[ \t\r\n]*\""
   if (!match(obj, pat)) return ""
   t = substr(obj, RSTART + RLENGTH); out = ""; i = 1
   while (i <= length(t)) {
     c = substr(t, i, 1)
     if (c == "\"") return out
-    if (c == "\\") { e = substr(t, i + 1, 1); out = out e; i += 2 }
+    if (c == "\\") {
+      e = substr(t, i + 1, 1)
+      if (e == "n") { out = out "\n"; i += 2 }
+      else if (e == "r") { out = out "\r"; i += 2 }
+      else if (e == "t") { out = out "\t"; i += 2 }
+      else if (e == "b") { out = out "\b"; i += 2 }
+      else if (e == "f") { out = out "\f"; i += 2 }
+      else if (e == "u") {
+        hex4 = substr(t, i + 2, 4)
+        cp = hexval4(hex4)
+        if (cp >= 0 && cp <= 127) out = out sprintf("%c", cp)
+        else out = out "\\u" hex4
+        i += 6
+      } else { out = out e; i += 2 }
+    }
     else { out = out c; i++ }
   }
   return ""
+}
+
+function hexval4(h,   i, c, v, d) {
+  if (length(h) != 4) return -1
+  v = 0
+  for (i = 1; i <= 4; i++) {
+    c = tolower(substr(h, i, 1))
+    d = index("0123456789abcdef", c) - 1
+    if (d < 0) return -1
+    v = v * 16 + d
+  }
+  return v
 }
 
 function get_bool(obj, key) {
@@ -263,13 +294,25 @@ function route_json(group,   selected, ex, obj, typ, reg, delay, alive) {
   return "{\"group\":\"" jesc(group) "\",\"selected\":\"" jesc(selected) "\",\"exit\":\"" jesc(ex) "\",\"type\":\"" jesc(typ) "\",\"region\":\"" jesc(reg) "\",\"delay\":" delay ",\"alive\":" alive "}"
 }
 
-function jesc(x) {
-  gsub(/\\/, "\\\\", x)
-  gsub(/"/, "\\\"", x)
-  gsub(/\r/, "\\r", x)
-  gsub(/\n/, "\\n", x)
-  gsub(/\t/, "\\t", x)
-  return x
+function jesc(x,   out, n, i, c, k, escaped) {
+  out = ""; n = length(x)
+  for (i = 1; i <= n; i++) {
+    c = substr(x, i, 1)
+    if (c == "\\") out = out "\\\\"
+    else if (c == "\"") out = out "\\\""
+    else if (c == "\r") out = out "\\r"
+    else if (c == "\n") out = out "\\n"
+    else if (c == "\t") out = out "\\t"
+    else {
+      escaped = 0
+      for (k = 1; k < 32; k++) {
+        if (c == sprintf("%c", k)) { out = out sprintf("\\u%04x", k); escaped = 1; break }
+      }
+      if (!escaped && c == sprintf("%c", 127)) { out = out "\\u007f"; escaped = 1 }
+      if (!escaped) out = out c
+    }
+  }
+  return out
 }
 
 function region_of(name,   t) {

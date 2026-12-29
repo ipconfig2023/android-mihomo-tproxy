@@ -1225,6 +1225,21 @@ public class MainActivity extends Activity {
         }
     }
 
+    private AirportCheck airportCheckFromResponse(JSONObject j) {
+        if (j == null) return new AirportCheck("fail", "全部失败 · 原始✗ 稳定✗ AI✗");
+        JSONObject original = j.optJSONObject("original");
+        JSONObject stable = j.optJSONObject("stable");
+        JSONObject ai = j.optJSONObject("ai");
+        boolean origOk = original != null && original.optBoolean("ok", false);
+        boolean stableOk = stable != null && stable.optBoolean("ok", false);
+        boolean aiOk = ai != null && ai.optBoolean("ok", false);
+        int successes = (origOk ? 1 : 0) + (stableOk ? 1 : 0) + (aiOk ? 1 : 0);
+        String marks = "原始" + (origOk ? "✓" : "✗") + " 稳定" + (stableOk ? "✓" : "✗") + " AI" + (aiOk ? "✓" : "✗");
+        if (successes == 3) return new AirportCheck("ok", "全部成功 · " + marks);
+        if (successes > 0) return new AirportCheck(origOk ? "warn" : "fail", "部分成功 · " + marks);
+        return new AirportCheck("fail", "全部失败 · " + marks);
+    }
+
     private void performAirportRefresh(final String id) {
         if (airportBusy) return;
         airportBusy = true;
@@ -1233,16 +1248,7 @@ public class MainActivity extends Activity {
             RootResult r = runRoot(CTL + "airport-refresh " + id, null);
             JSONObject j = extractJson(r.output);
             boolean ok = r.code == 0 && j != null && j.optBoolean("ok", false);
-            AirportCheck chk;
-            if (ok) {
-                int refreshed = j.optInt("refreshed", 0);
-                int total = j.optInt("total", 3);
-                boolean full = j.optBoolean("full", refreshed == total);
-                chk = new AirportCheck(full ? "ok" : "warn", full ? "可用 · 已更新 " + refreshed + "/" + total : "可用 · 副本更新 " + refreshed + "/" + total);
-            } else {
-                String err = j == null ? "更新失败或机场不可用" : j.optString("error", "更新失败或机场不可用");
-                chk = new AirportCheck("fail", err);
-            }
+            AirportCheck chk = airportCheckFromResponse(j);
             RootResult nr = runRoot(CTL + "ui-nodes", null);
             NodeSnapshot snap = parseNodeSnapshot(nr.output);
             final AirportCheck result = chk;
@@ -1269,19 +1275,9 @@ public class MainActivity extends Activity {
                 RootResult r = runRoot(CTL + "airport-refresh " + a.id, null);
                 JSONObject j = extractJson(r.output);
                 boolean ok = r.code == 0 && j != null && j.optBoolean("ok", false);
-                AirportCheck chk;
-                if (ok) {
-                    okCount++;
-                    int refreshed = j.optInt("refreshed", 0);
-                    int total = j.optInt("total", 3);
-                    boolean full = j.optBoolean("full", refreshed == total);
-                    chk = new AirportCheck(full ? "ok" : "warn", full ? "可用 · 已更新 " + refreshed + "/" + total : "可用 · 副本更新 " + refreshed + "/" + total);
-                } else {
-                    String err = j == null ? "更新失败或机场不可用" : j.optString("error", "更新失败或机场不可用");
-                    chk = new AirportCheck("fail", err);
-                }
+                if (ok) okCount++;
+                AirportCheck chk = airportCheckFromResponse(j);
                 airportChecks.put(a.id, chk);
-                final AirportCheck snapChk = chk;
                 main.post(() -> { if (!destroyed) airportsEntrySub.setText(airportList.size() + " 个机场 · 正在检测…"); });
             }
             RootResult nr = runRoot(CTL + "ui-nodes", null);
@@ -1346,15 +1342,7 @@ public class MainActivity extends Activity {
             if (ok && !newId.isEmpty()) {
                 RootResult rr = runRoot(CTL + "airport-refresh " + newId, null);
                 JSONObject rj = extractJson(rr.output);
-                boolean rok = rr.code == 0 && rj != null && rj.optBoolean("ok", false);
-                if (rok) {
-                    int refreshed = rj.optInt("refreshed", 0);
-                    int total = rj.optInt("total", 3);
-                    boolean full = rj.optBoolean("full", refreshed == total);
-                    chk = new AirportCheck(full ? "ok" : "warn", full ? "可用 · 已更新 " + refreshed + "/" + total : "可用 · 副本更新 " + refreshed + "/" + total);
-                } else {
-                    chk = new AirportCheck("fail", rj == null ? "订阅拉取失败或机场不可用" : rj.optString("error", "订阅拉取失败或机场不可用"));
-                }
+                chk = airportCheckFromResponse(rj);
             }
             List<AirportInfo> list = parseAirportList(runRoot(CTL + "airports-list", null).output);
             NodeSnapshot snap = parseNodeSnapshot(runRoot(CTL + "ui-nodes", null).output);

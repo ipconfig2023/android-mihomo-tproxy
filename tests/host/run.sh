@@ -20,7 +20,8 @@ DATA="$ROOT/data"
 SETTINGS_DIR="$ROOT/settings"
 LOG="$ROOT/commands.log"
 mkdir -p "$MOD/bin" "$DATA/run" "$DATA/profiles/main/workdir" "$DATA/geo" "$SETTINGS_DIR" "$ROOT/mockbin"
-cp "$REPO"/module/*.sh "$REPO"/module/module.prop "$REPO"/module/redact.awk "$MOD/"
+cp "$REPO"/module/*.sh "$REPO"/module/module.prop "$REPO"/module/*.awk "$MOD/"
+cp "$REPO"/module/runtime.static.yaml "$MOD/"
 cp "$REPO"/module/bin/mihomo "$MOD/bin/mihomo" 2>/dev/null || true
 cp "$HERE"/fake_mihomo.sh "$MOD/bin/mihomo"
 cp "$HERE"/mockbin/* "$ROOT/mockbin/"
@@ -37,7 +38,7 @@ export TPROXY_IP6TABLES="$ROOT/mockbin/ip6tables"
 export TPROXY_SS="$ROOT/mockbin/ss"
 export TPROXY_CURL="$ROOT/mockbin/curl"
 export TPROXY_SETTINGS_BIN="$ROOT/mockbin/settings"
-export TPROXY_FLOCK_BIN="/usr/bin/flock"
+export TPROXY_FLOCK_BIN="${TPROXY_FLOCK_BIN:-/usr/bin/flock}"
 export TPROXY_PACKAGES_LIST="$ROOT/packages.fallback"
 export TPROXY_CMFA_DIR="$ROOT/cmfa"
 export MOCK_STATE_DIR="$SETTINGS_DIR"
@@ -211,6 +212,7 @@ pass "redactor PID is validated by cmdline; unrelated PID untouched"
 
 # A zombie redactor must be rejected from /proc/PID/stat without blocking on
 # its cmdline (some Android kernels block reads of zombie cmdline).
+if python3 -c 'import os; raise SystemExit(0 if hasattr(os, "fork") else 1)' 2>/dev/null; then
 python3 - "$ROOT/zombie.pid" <<'PY' &
 import os, sys, time
 pid = os.fork()
@@ -227,6 +229,9 @@ if ! timeout 5 /bin/sh -c '. "$1/lib.sh"; stop_mihomo' sh "$MOD"; then fail "sto
 kill "$ZPARENT" 2>/dev/null || true
 wait "$ZPARENT" 2>/dev/null || true
 pass "zombie redactor rejected without blocking"
+else
+  echo "  SKIP  zombie fork test (host Python has no os.fork)"
+fi
 
 # If the redactor cannot start, startup aborts before launching mihomo and
 # before it can block opening the FIFO.
@@ -554,6 +559,211 @@ if out=$(MOCK_CURL_CODE=503 TPROXY_CURL="$ROOT/mockbin/curl" /bin/sh "$REPO/scri
 printf '%s' "$out" | grep -Fq "FAILED: mj (HTTP 503)" || fail "503 diagnostic"
 pass "provider validation, timeouts/retries, private auth config, cleanup and failure reporting"
 
+echo "[7b] unified strict subscription URL validation (Python + on-device AWK)"
+url_ok() {
+  /bin/sh -c '. "$1/lib.sh"; . "$1/airports.sh"; valid_airport_url "$2"' sh "$MOD" "$1"
+}
+for good_url in \
+  'https://sub.example.com:8443/path?token=DUMMY%20OK' \
+  'https://127.0.0.1:65535/path?token=DUMMY' \
+  'https://[2001:db8::1]:443/path?token=DUMMY' \
+  'https://xn--r8jz45g.xn--zckzah/path?token=DUMMY'
+do
+  url_ok "$good_url" || fail "valid URL rejected by device validator"
+done
+BAD_URLS="$ROOT/bad-urls.txt"
+cat > "$BAD_URLS" <<'EOF'
+https:///sub?token=SECRET1
+https://:443/sub?token=SECRET1
+https://user@example.com/sub?token=SECRET1
+https://:pass@example.com/sub?token=SECRET1
+https://256.0.0.1/sub?token=SECRET1
+https://01.2.3.4/sub?token=SECRET1
+https://bad..example.com/sub?token=SECRET1
+https://[2001:db8:::1]/sub?token=SECRET1
+https://example.com:abc/sub?token=SECRET1
+https://example.com:0/sub?token=SECRET1
+https://example.com:65536/sub?token=SECRET1
+https://example.com:/sub?token=SECRET1
+ https://example.com/sub?token=SECRET1
+https://example.com/sub?token=SECRET1 
+https://example.com/sub?token=SECRET1	
+https://example.com\@evil.example/sub?token=SECRET1
+https://example.com/a|b?token=SECRET1
+https://example.com/{token}?token=SECRET1
+https://example.com/path?token=%ZZ
+https://example.com/path?token=%2
+https://example.com/CHANGE_ME?token=SECRET1
+https://example.com/sub?token=YOUR_TOKEN_HERE
+EOF
+while IFS= read -r bad_url; do
+  [ -n "$bad_url" ] || continue
+  if out=$(url_ok "$bad_url" 2>&1); then fail "device validator accepted malformed URL"; fi
+  [ -z "$out" ] || fail "device URL validator produced output/leaked input"
+done < "$BAD_URLS"
+# CR is rejected by the shell byte gate (Windows gawk text-mode may discard a
+# trailing lone CR before AWK); LF and real UTF-8 format characters are also
+# exercised directly against the stdin-fed AWK validator.
+CR_URL=$'https://example.com/sub?token=SECRET1\r'
+if out=$(url_ok "$CR_URL" 2>&1); then fail "device validator accepted trailing CR"; fi
+[ -z "$out" ] || fail "CR rejection emitted input"
+for escaped_bad in $'https://example.com/sub?token=SECRET1\n' $'https://example.com/\u200bpath?token=SECRET1' $'https://example.com/\u202epath?token=SECRET1' $'https://example.com/\ufeffpath?token=SECRET1'; do
+  if printf '%s' "$escaped_bad" | "$TPROXY_BUSYBOX" awk -f "$MOD/urlvalidate.awk" >/dev/null 2>&1; then fail "validator accepted control/format character URL"; fi
+done
+pass "malformed hosts/IPs/ports/userinfo/control/format/whitespace/backslash/placeholders rejected without echo"
+
+echo "[7c] runtime.awk reads 600 secret file; /proc/PID/cmdline never carries Secret"
+if [ -r /proc/self/cmdline ]; then
+  SECRET_REG="$ROOT/cmdline.tsv"
+  SECRET_OUT="$ROOT/cmdline-runtime.yaml"
+  SECRET_FIFO="$ROOT/cmdline-layout.fifo"
+  printf 'ovo\tOVO\thttps://a.example/sub?token=DUMMY_A\n' > "$SECRET_REG"
+  mkfifo "$SECRET_FIFO"
+  "$TPROXY_BUSYBOX" awk -v secret_file="$DATA/secret" -f "$MOD/runtime.awk" "$SECRET_REG" "$SECRET_FIFO" > "$SECRET_OUT" &
+  AWK_PID=$!
+  exec 7>"$SECRET_FIFO"
+  kill -0 "$AWK_PID" || fail "runtime.awk exited before cmdline inspection"
+  tr '\0' '\n' < "/proc/$AWK_PID/cmdline" > "$ROOT/cmdline.actual"
+  if grep -Fq "$SECRET" "$ROOT/cmdline.actual" || grep -Fq 'Authorization: Bearer' "$ROOT/cmdline.actual"; then fail "API Secret found in /proc/PID/cmdline"; fi
+  grep -Fq "secret_file=$DATA/secret" "$ROOT/cmdline.actual" || fail "runtime.awk did not receive secret file path"
+  cat "$MOD/runtime.static.yaml" >&7
+  exec 7>&-
+  wait "$AWK_PID" || fail "runtime.awk failed reading secret file"
+  python3 - "$DATA/secret" "$SECRET_OUT" <<'PY'
+import sys
+secret = open(sys.argv[1], encoding="utf-8").read().strip()
+out = open(sys.argv[2], encoding="utf-8").read()
+assert len(secret) == 32 and 'secret: "' + secret + '"' in out
+assert "__TPROXY_PROVIDERS__" not in out and "__TPROXY_GROUPS__" not in out
+PY
+  pass "/proc PID cmdline excluded Secret while runtime.awk rendered from file"
+else
+  echo "  SKIP  /proc cmdline inspection unavailable on this host"
+fi
+
+echo "[7d] unified EXIT/signal/error cleanup for auth, API, nodes and runtime transaction temps"
+PROBE="$HERE/cleanup_probe.sh"
+TRAPS_ROOT="$ROOT/traps"
+mkdir -p "$TRAPS_ROOT"
+cat > "$ROOT/trap-groups.json" <<'JSON'
+{"proxies":{"🔰 节点选择":{"type":"Selector","now":"n1"},"♻️ 自动选择":{"type":"Fallback","now":"n1"},"🤖 人工智能":{"type":"Fallback","now":"n1"}}}
+JSON
+cat > "$ROOT/trap-providers.json" <<'JSON'
+{"providers":{"ovo":{"vehicleType":"HTTP","proxies":[{"name":"n1","type":"Vless","alive":true,"history":[{"delay":12}]}]}}}
+JSON
+prepare_probe_data() {
+  pd="$1"
+  mkdir -p "$pd/run" "$pd/profiles/main/workdir"
+  printf '%s' "$SECRET" > "$pd/secret"
+  chmod 600 "$pd/secret"
+}
+run_probe() {
+  pmode="$1"; pdata="$2"; shift 2
+  env TPROXY_DATADIR="$pdata" "$@" /bin/sh "$PROBE" "$pmode" "$pdata"
+}
+
+PD="$TRAPS_ROOT/auth-ok"; prepare_probe_data "$PD"
+run_probe auth_ok "$PD" >/dev/null || fail "auth helper failed on writable path"
+[ ! -e "$PD/auth-ok.cfg" ] || fail "auth config survived normal script EXIT"
+
+PD="$TRAPS_ROOT/auth-diskfail"; prepare_probe_data "$PD"
+if run_probe auth_diskfail "$PD" >/dev/null 2>&1; then fail "auth write to missing directory unexpectedly succeeded"; fi
+[ ! -e "$PD/no-such-dir/auth.cfg" ] || fail "partial auth file survived disk write failure"
+
+PD="$TRAPS_ROOT/api-ok"; prepare_probe_data "$PD"
+probe_out=$(run_probe api_ok "$PD") || fail "API success probe failed"
+assert_eq "$probe_out" "RC=0 AFTER=0 REG_STRLEN=0" "API success cleanup"
+PD="$TRAPS_ROOT/api-fail"; prepare_probe_data "$PD"
+probe_out=$(run_probe api_fail "$PD") || fail "API failure probe failed"
+assert_eq "$probe_out" "RC=1 AFTER=0 REG_STRLEN=0" "API HTTP/curl failure cleanup"
+
+PD="$TRAPS_ROOT/nodes-ok"; prepare_probe_data "$PD"
+probe_out=$(run_probe nodes_ok "$PD" MOCK_CURL_CODE=200 MOCK_GROUPS_FILE="$ROOT/trap-groups.json" MOCK_PROVIDERS_FILE="$ROOT/trap-providers.json") || fail "nodes success probe failed"
+assert_eq "$probe_out" "RC=0 AFTER=0 REG_STRLEN=0" "nodes snapshot success cleanup"
+PD="$TRAPS_ROOT/nodes-fail"; prepare_probe_data "$PD"
+probe_out=$(run_probe nodes_fail "$PD") || fail "nodes failure probe failed"
+assert_eq "$probe_out" "RC=1 AFTER=0 REG_STRLEN=0" "nodes snapshot failure cleanup"
+
+signal_probe() {
+  sp_mode="$1"; sp_data="$2"; sp_ready="$3"
+  rm -f "$sp_ready"
+  env TPROXY_DATADIR="$sp_data" TPROXY_CURL="$ROOT/mockbin/hangcurl" MOCK_READY_FILE="$sp_ready" /bin/sh "$PROBE" "$sp_mode" "$sp_data" > "$sp_data/probe.out" 2>&1 &
+  sp_pid=$!
+  sp_i=0
+  while [ ! -e "$sp_ready" ] && [ "$sp_i" -lt 100 ]; do sleep 0.05; sp_i=$((sp_i + 1)); done
+  [ -e "$sp_ready" ] || { kill -KILL "$sp_pid" 2>/dev/null || true; fail "signal probe did not reach blocking point"; }
+  kill -TERM "$sp_pid"
+  sp_rc=0
+  wait "$sp_pid" || sp_rc=$?
+  [ "$sp_rc" != 0 ] || fail "signal probe returned success despite TERM"
+}
+PD="$TRAPS_ROOT/auth-signal"; prepare_probe_data "$PD"
+signal_probe auth_signal "$PD" "$ROOT/ready-auth"
+[ ! -e "$PD/auth-hold.cfg" ] || fail "auth config survived TERM signal"
+PD="$TRAPS_ROOT/api-signal"; prepare_probe_data "$PD"
+signal_probe api_signal "$PD" "$ROOT/ready-api"
+if ls "$PD/run"/api-auth.*.cfg "$PD/run"/api.out >/dev/null 2>&1; then fail "API auth/response temp survived TERM signal"; fi
+PD="$TRAPS_ROOT/nodes-signal"; prepare_probe_data "$PD"
+signal_probe nodes_signal "$PD" "$ROOT/ready-nodes"
+if ls "$PD/run"/nodes-auth.*.cfg "$PD/run"/nodes-groups.*.json "$PD/run"/nodes-providers.*.json >/dev/null 2>&1; then fail "nodes auth/response temp survived TERM signal"; fi
+
+prepare_commit_data() {
+  cd_dir="$1"
+  prepare_probe_data "$cd_dir"
+  printf '# old runtime\nmode: rule\n' > "$cd_dir/profiles/main/runtime.yaml"
+  chmod 600 "$cd_dir/profiles/main/runtime.yaml"
+  printf 'ovo\tOVO\thttps://a.example/sub?token=DUMMY_A\nmj\tMJ\thttps://b.example/sub?token=DUMMY_B\n' > "$cd_dir/airports.tsv"
+  chmod 600 "$cd_dir/airports.tsv"
+}
+check_no_commit_temps() {
+  nt_dir="$1"
+  for nt_f in "$nt_dir"/airports.tsv.tmp.* "$nt_dir"/airports.rollback.* "$nt_dir"/runtime.rollback.* "$nt_dir"/profiles/main/runtime.airports.tmp.*; do
+    [ ! -e "$nt_f" ] || fail "runtime transaction temp/rollback survived: $nt_f"
+  done
+}
+
+PD="$TRAPS_ROOT/commit-ok"; prepare_commit_data "$PD"
+probe_out=$(run_probe commit_ok "$PD") || fail "runtime commit success probe failed"
+assert_eq "$probe_out" "RC=0 REG_STRLEN=0" "runtime commit success cleanup"
+grep -Fq $'air1\tProbe\thttps://c.example/sub?token=DUMMY_C' "$PD/airports.tsv" || fail "successful commit did not install new registry"
+grep -Fq '  air1:' "$PD/profiles/main/runtime.yaml" || fail "successful commit did not install generated runtime"
+[ -s "$PD/runtime.pre-airports.bak" ] || fail "persistent pre-airports backup missing after success"
+if [ "$(uname -s)" = "Linux" ]; then
+  [ "$(stat -c %a "$PD/runtime.pre-airports.bak")" = "600" ] || fail "persistent backup mode is not 600"
+fi
+check_no_commit_temps "$PD"
+
+PD="$TRAPS_ROOT/commit-fail"; prepare_commit_data "$PD"
+old_reg_hash=$(sha256sum "$PD/airports.tsv" | awk '{print $1}')
+old_run_hash=$(sha256sum "$PD/profiles/main/runtime.yaml" | awk '{print $1}')
+probe_rc=0
+probe_out=$(run_probe commit_fail "$PD") || probe_rc=$?
+assert_eq "$probe_rc" "1" "runtime commit failure probe exit status"
+assert_eq "$probe_out" "RC=1 REG_STRLEN=0" "runtime commit rollback cleanup"
+assert_eq "$(sha256sum "$PD/airports.tsv" | awk '{print $1}')" "$old_reg_hash" "failed reconcile must restore registry"
+assert_eq "$(sha256sum "$PD/profiles/main/runtime.yaml" | awk '{print $1}')" "$old_run_hash" "failed reconcile must restore runtime"
+[ -s "$PD/runtime.pre-airports.bak" ] || fail "persistent pre-airports backup missing after rollback"
+check_no_commit_temps "$PD"
+
+PD="$TRAPS_ROOT/commit-signal"; prepare_commit_data "$PD"
+signal_probe commit_signal "$PD" "$ROOT/ready-commit"
+[ -s "$PD/runtime.pre-airports.bak" ] || fail "persistent backup was removed by signal cleanup"
+check_no_commit_temps "$PD"
+
+PD="$TRAPS_ROOT/commit-diskfail"; prepare_probe_data "$PD"
+rm -rf "$PD/profiles"
+mkdir -p "$PD/profiles"
+: > "$PD/profiles/main"
+printf 'ovo\tOVO\thttps://a.example/sub?token=DUMMY_A\n' > "$PD/airports.tsv"
+chmod 600 "$PD/airports.tsv"
+probe_rc=0
+probe_out=$(run_probe commit_diskfail "$PD") || probe_rc=$?
+assert_eq "$probe_rc" "1" "runtime disk failure probe exit status"
+assert_eq "$probe_out" "RC=1 REG_STRLEN=0" "runtime write failure cleanup"
+[ ! -e "$PD/runtime.pre-airports.bak" ] || fail "disk failure unexpectedly created persistent backup"
+for nt_f in "$PD"/airports.tsv.tmp.* "$PD"/airports.rollback.* "$PD"/runtime.rollback.*; do [ ! -e "$nt_f" ] || fail "disk failure left transaction temp"; done
+pass "auth/API/nodes/runtime temp and rollback files cleaned on success, failure, TERM and disk write failure"
+
 echo "[8] controller UI backend: fast status, mode switch, whitelist save"
 write_state 1 rule
 set_dns_original
@@ -569,8 +779,11 @@ printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert 
 
 GROUPS_FIXTURE='{"proxies":{"DIRECT":{"alive":true,"history":[],"type":"Direct"},"🔰 节点选择":{"all":["♻️ 自动选择"],"now":"♻️ 自动选择","type":"Selector"},"♻️ 自动选择":{"all":["日本JP-HY2","US洛杉矶2X-Reality电信用"],"now":"日本JP-HY2","type":"Fallback"},"🤖 人工智能":{"now":"US洛杉矶2X-Reality电信用","type":"Fallback"}}}'
 PROVIDERS_FIXTURE='{"providers":{"default":{"vehicleType":"Compatible","proxies":[{"name":"SHOULD_NOT_OUTPUT","type":"Vless","alive":true}]},"ovo":{"name":"ovo","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":100,"time":"x"},{"delay":73,"time":"x"}],"name":"日本JP-HY2","type":"Hysteria2","password":"LEAK_PASSWORD","url":"vless://LEAK_URI"},{"alive":false,"history":[{"delay":0,"time":"x"}],"name":"US洛杉矶2X-Reality电信用","type":"Vless","uuid":"LEAK_UUID","secret":"LEAK_SECRET"},{"alive":true,"history":[{"delay":180,"time":"x"}],"name":"香港-优化","type":"Vmess","token":"LEAK_TOKEN"},{"alive":true,"history":[],"name":"新加坡-优化-GPT","type":"Vmess"},{"alive":false,"history":[],"name":"UnknownRegion","type":"Trojan"}]},"ovo_stable":{"name":"ovo_stable","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":999,"time":"x"}],"name":"日本JP-HY2","type":"Hysteria2","uuid":"LEAK_DUP"}]}}}'
+printf '%s' "$GROUPS_FIXTURE" > "$ROOT/groups.json"
+printf '%s' "$PROVIDERS_FIXTURE" > "$ROOT/providers.json"
 : > "$LOG"
-nodes=$(MOCK_CURL_CODE=200 MOCK_GROUPS_BODY="$GROUPS_FIXTURE" MOCK_PROVIDERS_BODY="$PROVIDERS_FIXTURE" /bin/sh "$MOD/ctl.sh" ui-nodes) || fail "ctl ui-nodes failed"
+nodes=$(MOCK_CURL_CODE=200 MOCK_GROUPS_FILE="$ROOT/groups.json" MOCK_PROVIDERS_FILE="$ROOT/providers.json" /bin/sh "$MOD/ctl.sh" ui-nodes) || fail "ctl ui-nodes failed"
+printf '%s' "$nodes" > "$ROOT/ui-nodes.json"
 printf '%s' "$nodes" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["main"]["exit"]=="日本JP-HY2" and d["main"]["region"]=="日本" and d["main"]["delay"]==73 and d["main"]["alive"] is True; assert d["auto"]["exit"]=="日本JP-HY2"; assert d["ai"]["exit"]=="US洛杉矶2X-Reality电信用" and d["ai"]["region"]=="美国" and d["ai"]["delay"]==0 and d["ai"]["alive"] is False; rows={n["name"]:(n["region"],n["delay"],n["alive"],n["type"]) for n in d["nodes"]}; assert len(rows)==5 and rows["日本JP-HY2"][1]==73 and rows["香港-优化"][0]=="香港" and rows["新加坡-优化-GPT"][0]=="新加坡" and rows["UnknownRegion"][0]=="其他"; assert "SHOULD_NOT_OUTPUT" not in rows' || fail "ui-nodes allowlisted projection assertions"
 for leak in LEAK_PASSWORD LEAK_URI LEAK_UUID LEAK_SECRET LEAK_TOKEN LEAK_DUP SHOULD_NOT_OUTPUT password uuid secret token vless://; do
   case "$nodes" in *"$leak"*) fail "ui-nodes leaked forbidden raw field";; esac

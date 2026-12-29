@@ -219,6 +219,83 @@ class RenderConfigTests(unittest.TestCase):
                 r = self.render("--subscription-url", good)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertNotIn("DUMMY", r.stdout + r.stderr)
+
+    def test_python_and_awk_subscription_url_validators_agree_on_malformed_matrix(self):
+        gawk = shutil.which("gawk")
+        if not gawk:
+            candidate = Path(r"C:\Program Files\Git\usr\bin\gawk.exe")
+            if candidate.is_file():
+                gawk = str(candidate)
+        if not gawk:
+            self.skipTest("gawk unavailable for on-device URL validator test")
+        bad_urls = [
+            "https:///sub?token=SECRET1",
+            "https://:443/sub?token=SECRET1",
+            "https://user@example.com/sub?token=SECRET1",
+            "https://:pass@example.com/sub?token=SECRET1",
+            "https://user:@example.com/sub?token=SECRET1",
+            "https://256.0.0.1/sub?token=SECRET1",
+            "https://01.2.3.4/sub?token=SECRET1",
+            "https://bad..example.com/sub?token=SECRET1",
+            "https://bad_host.example.com/sub?token=SECRET1",
+            "https://[gggg::1]/sub?token=SECRET1",
+            "https://[2001:db8:::1]/sub?token=SECRET1",
+            "https://example.com:abc/sub?token=SECRET1",
+            "https://example.com:+443/sub?token=SECRET1",
+            "https://example.com:0/sub?token=SECRET1",
+            "https://example.com:65536/sub?token=SECRET1",
+            "https://example.com:/sub?token=SECRET1",
+            "https://example.com:443:444/sub?token=SECRET1",
+            " https://example.com/sub?token=SECRET1",
+            "https://example.com/sub?token=SECRET1 ",
+            "https://example.com/sub?token=SECRET1\t",
+            "https://example.com/sub?token=SECRET1\n",
+            "https://example.com/sub?token=SECRET1\r\n",
+            "https://example.com/sub\x00?token=SECRET1",
+            "https://example.com/sub\x1f?token=SECRET1",
+            "https://example.com/sub\x7f?token=SECRET1",
+            "https://example.com\\@evil.example/sub?token=SECRET1",
+            "https://example.com/a|b?token=SECRET1",
+            "https://example.com/{token}?token=SECRET1",
+            "https://example.com/path?token=%ZZ",
+            "https://example.com/path?token=%2",
+            "https://example.com/\u200bpath?token=SECRET1",
+            "https://example.com/\u202epath?token=SECRET1",
+            "https://example.com/\u2060path?token=SECRET1",
+            "https://example.com/\ufeffpath?token=SECRET1",
+            "https://例子.测试/path?token=SECRET1",
+            "https://example.com/CHANGE_ME?token=SECRET1",
+            "https://example.com/sub?token=YOUR_TOKEN_HERE",
+            "https://example.com/sub?token=__SUBSCRIPTION_URL",
+            "ftp://example.com/sub?token=SECRET1",
+        ]
+        for bad in bad_urls:
+            with self.subTest(url=repr(bad)):
+                # POSIX argv cannot carry NUL; the stdin-fed AWK validator
+                # still has to reject that raw control byte.
+                if "\x00" not in bad:
+                    r = self.render("--subscription-url", bad)
+                    self.assertNotEqual(r.returncode, 0, "Python validator accepted malformed URL")
+                    self.assertNotIn("SECRET1", r.stdout + r.stderr)
+                raw = bad.encode("utf-8", "surrogatepass")
+                a = subprocess.run([gawk, "-f", str(ROOT / "module/urlvalidate.awk")], input=raw, capture_output=True)
+                self.assertNotEqual(a.returncode, 0, "AWK validator accepted malformed URL: " + repr(bad))
+                self.assertEqual(a.stdout, b"")
+        for good in (
+            "https://sub.example.com:8443/path?token=DUMMY%20OK",
+            "https://127.0.0.1:65535/path?token=DUMMY",
+            "https://[::1]:8443/path?token=DUMMY",
+            "https://[2001:db8::1]/path?token=DUMMY",
+            "https://xn--r8jz45g.xn--zckzah/path?token=DUMMY",
+            "https://EXAMPLE.COM./path?token=DUMMY",
+        ):
+            with self.subTest(good=good):
+                r = self.render("--subscription-url", good)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("DUMMY", r.stdout + r.stderr)
+                a = subprocess.run([gawk, "-f", str(ROOT / "module/urlvalidate.awk")], input=good.encode("ascii"), capture_output=True)
+                self.assertEqual(a.returncode, 0, "AWK validator rejected valid URL: " + good)
+                self.assertEqual(a.stdout, b"")
                 (self.out / "runtime.yaml").unlink()
 
     def test_api_secret_must_be_32_hex_characters(self):
@@ -447,6 +524,9 @@ class StaticSecurityAssertions(unittest.TestCase):
         secret = "0123456789abcdef0123456789abcdef"
         with tempfile.TemporaryDirectory(prefix="tproxy-airports-test-") as tmp:
             reg = Path(tmp) / "airports.tsv"
+            secret_path = Path(tmp) / "secret"
+            secret_path.write_text(secret, encoding="utf-8")
+            os.chmod(secret_path, 0o600)
             reg.write_text(
                 "ovo\tOVO 机场\thttps://a.example/sub?token=DUMMY_A\n"
                 "mj\t魔戒机场\thttps://b.example/sub?token=DUMMY_B\n"
@@ -454,7 +534,7 @@ class StaticSecurityAssertions(unittest.TestCase):
                 encoding="utf-8",
             )
             result = subprocess.run(
-                [gawk, "-v", "secret=" + secret, "-f", str(ROOT / "module/runtime.awk"), str(reg), str(ROOT / "module/runtime.static.yaml")],
+                [gawk, "-v", "secret_file=" + secret_path.as_posix(), "-f", str(ROOT / "module/runtime.awk"), str(reg), str(ROOT / "module/runtime.static.yaml")],
                 capture_output=True, text=True, encoding="utf-8", check=True,
             )
         text = result.stdout
@@ -474,9 +554,12 @@ class StaticSecurityAssertions(unittest.TestCase):
         # Removing an airport is just generating from a registry without it.
         with tempfile.TemporaryDirectory(prefix="tproxy-airports-delete-") as tmp:
             reg = Path(tmp) / "airports.tsv"
+            secret_path = Path(tmp) / "secret"
+            secret_path.write_text(secret, encoding="utf-8")
+            os.chmod(secret_path, 0o600)
             reg.write_text("ovo\tOVO 机场\thttps://a.example/sub?token=DUMMY_A\n", encoding="utf-8")
             result2 = subprocess.run(
-                [gawk, "-v", "secret=" + secret, "-f", str(ROOT / "module/runtime.awk"), str(reg), str(ROOT / "module/runtime.static.yaml")],
+                [gawk, "-v", "secret_file=" + secret_path.as_posix(), "-f", str(ROOT / "module/runtime.awk"), str(reg), str(ROOT / "module/runtime.static.yaml")],
                 capture_output=True, text=True, encoding="utf-8", check=True,
             )
         cfg2 = yaml.safe_load(result2.stdout)
@@ -489,6 +572,24 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("airports_list_json", airports)
         self.assertIn("URLs never leave this root-only file", airports)
         self.assertIn("airports.rollback.$$", airports)
+        self.assertNotIn('awk -v secret=', airports)
+        self.assertIn('secret_file="$SECRET_FILE"', airports)
+        self.assertIn('stat -c %a "$SECRET_FILE"', airports)
+        runtime_awk = self.read("module/runtime.awk")
+        self.assertIn("getline line < secret_file", runtime_awk)
+        self.assertNotIn(" -v secret=", runtime_awk)
+        self.assertIn("runtime.pre-airports.bak", airports)
+        self.assertIn("cleanup_uninstall_airport_state", airports)
+        self.assertIn("cleanup_uninstall_airport_state", self.read("module/uninstall.sh"))
+        self.assertIn("urlvalidate.awk", airports)
+        for marker in ("original", "stable", "attempts", "_attempts_orig", "_attempts_stable", "_attempts_ai"):
+            self.assertIn(marker, airports)
+        lib_cleanup = self.read("module/lib.sh")
+        for marker in ("tproxy_temp_register", "tproxy_temp_cleanup", "tproxy_install_cleanup_traps", "exit 129", "exit 130", "exit 143"):
+            self.assertIn(marker, lib_cleanup)
+        java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")
+        for result_label in ("全部成功", "部分成功", "全部失败"):
+            self.assertIn(result_label, java)
 
     def test_ui_nodes_parser_outputs_only_allowlisted_fields(self):
         gawk = shutil.which("gawk")
@@ -548,6 +649,89 @@ class StaticSecurityAssertions(unittest.TestCase):
             self.assertNotIn(forbidden, out)
         self.assertEqual(set(data["main"]), {"group", "selected", "exit", "type", "region", "delay", "alive"})
         self.assertEqual(set(rows["日本JP-HY2"]), {"name", "type", "region", "delay", "alive"})
+
+    def test_ui_nodes_handles_abnormal_names_empty_history_duplicates_missing_fields_and_large_pools(self):
+        gawk = shutil.which("gawk")
+        if not gawk:
+            candidate = Path(r"C:\Program Files\Git\usr\bin\gawk.exe")
+            if candidate.is_file():
+                gawk = str(candidate)
+        if not gawk:
+            self.skipTest("gawk unavailable for nodes.awk robustness test")
+        groups = {"proxies": {
+            "🔰 节点选择": {"type": "Selector", "now": "dup", "all": ["dup"]},
+            "♻️ 自动选择": {"type": "Fallback", "now": "empty-history-alive", "all": []},
+            "🤖 人工智能": {"type": "Fallback", "now": "empty-history-dead", "all": []},
+        }}
+        weird = 'edge"quote\\slash\nline\ttab\bback\fform\x01controlz'
+        nodes = [
+            {"name": weird, "type": "Hysteria2", "alive": True, "history": []},
+            {"name": "dup", "type": "Vless", "alive": True, "history": [{"delay": 12}]},
+            {"name": "dup", "type": "Vless", "alive": True, "history": [{"delay": 999}]},
+            {"name": "empty-history-alive", "type": "Hysteria2", "alive": True, "history": []},
+            {"name": "empty-history-dead", "type": "Trojan", "alive": False, "history": []},
+            {"name": "", "type": "Vless", "alive": True, "history": [{"delay": 20}]},
+            {"type": "Trojan", "alive": True, "history": [{"delay": 30}]},
+            {"name": "missing-type", "alive": True, "history": [{"delay": 40}]},
+            {"name": "null-type", "type": None, "alive": True, "history": [{"delay": 50}]},
+        ]
+        providers = {"providers": {
+            "ovo": {"vehicleType": "HTTP", "proxies": nodes},
+            "mj": {"vehicleType": "HTTP", "proxies": [
+                {"name": "dup", "type": "Vless", "alive": True, "history": [{"delay": 888}]},
+                {"name": "dup", "type": "Vless", "alive": True, "history": [{"delay": 777}]},
+            ]},
+            "default": {"vehicleType": "Compatible", "proxies": [{"name": "not-real", "type": "Vless", "alive": True}]},
+        }}
+        with tempfile.TemporaryDirectory(prefix="tproxy-nodes-abnormal-") as tmp:
+            gp = Path(tmp) / "groups.json"
+            pp = Path(tmp) / "providers.json"
+            gp.write_text(json.dumps(groups, ensure_ascii=False), encoding="utf-8")
+            pp.write_text(json.dumps(providers, ensure_ascii=False), encoding="utf-8")
+            result = subprocess.run([gawk, "-f", str(ROOT / "module/nodes.awk"), str(gp), str(pp)], capture_output=True, check=True)
+        out = result.stdout
+        # No raw C0/DEL bytes may survive in the serialized JSON. They must be
+        # escaped as \\n/\\t/\\b/\\f/\\u00xx so every consumer can parse it.
+        self.assertFalse(any(b < 0x20 or b == 0x7F for b in out.rstrip(b"\n")))
+        data = json.loads(out.decode("utf-8"))
+        rows = {n["name"]: n for n in data["nodes"]}
+        self.assertEqual(set(rows), {weird, "dup", "empty-history-alive", "empty-history-dead"})
+        parsed_weird = next(n for n in data["nodes"] if "edge\"quote" in n["name"])
+        self.assertTrue(parsed_weird["name"].startswith('edge"quote\\slash\nline\ttab\bback\fform'))
+        self.assertTrue(parsed_weird["name"].endswith("controlz"))
+        self.assertEqual((parsed_weird["delay"], parsed_weird["alive"]), (-1, True))
+        self.assertEqual(rows["dup"]["delay"], 12, "first provider node must win deduplication")
+        self.assertEqual(data["main"]["exit"], "dup")
+        self.assertEqual(data["auto"]["exit"], "empty-history-alive")
+        self.assertEqual((data["auto"]["delay"], data["auto"]["alive"]), (-1, True))
+        self.assertEqual(data["ai"]["exit"], "empty-history-dead")
+        self.assertEqual((data["ai"]["delay"], data["ai"]["alive"]), (-1, False))
+        self.assertNotIn("not-real", rows)
+        self.assertNotIn("missing-type", rows)
+        # Large pool: 1500 unique nodes must round-trip without truncation or corruption.
+        count = 1500
+        huge_nodes = [
+            {"name": "pool-%04d" % i, "type": "Vless", "alive": True, "history": [{"delay": (i % 500) + 1}]}
+            for i in range(count)
+        ]
+        groups2 = {"proxies": {
+            "🔰 节点选择": {"type": "Selector", "now": "pool-0000"},
+            "♻️ 自动选择": {"type": "Fallback", "now": "pool-0001"},
+            "🤖 人工智能": {"type": "Fallback", "now": "pool-0002"},
+        }}
+        providers2 = {"providers": {"ovo": {"vehicleType": "HTTP", "proxies": huge_nodes}}}
+        with tempfile.TemporaryDirectory(prefix="tproxy-nodes-huge-") as tmp:
+            gp = Path(tmp) / "groups.json"
+            pp = Path(tmp) / "providers.json"
+            gp.write_text(json.dumps(groups2, ensure_ascii=False), encoding="utf-8")
+            pp.write_text(json.dumps(providers2, ensure_ascii=False), encoding="utf-8")
+            result2 = subprocess.run([gawk, "-f", str(ROOT / "module/nodes.awk"), str(gp), str(pp)], capture_output=True, check=True)
+        big = json.loads(result2.stdout.decode("utf-8"))
+        self.assertEqual(len(big["nodes"]), count)
+        self.assertEqual(len({n["name"] for n in big["nodes"]}), count)
+        self.assertEqual(big["nodes"][0]["name"], "pool-0000")
+        self.assertEqual(big["nodes"][-1]["name"], "pool-1499")
+        self.assertEqual(big["providers"], [{"id": "ovo", "count": count, "alive": count}])
 
 
 if __name__ == "__main__":
