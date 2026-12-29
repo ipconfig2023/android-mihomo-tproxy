@@ -399,15 +399,15 @@ pass "read-profile/read-cmfa/get-profiles/test-config return structured metadata
 # Hostile SSID must still yield parseable JSON and preserve characters.
 python3 - "$ROOT/ssid.txt" <<'PY'
 import sys
-open(sys.argv[1], "w", encoding="utf-8").write('Wifi is connected to "' + 'Evil"Name\\Tab\tEnd' + '"\n')
+open(sys.argv[1], "w", encoding="utf-8").write('Wifi is connected to "' + 'Evil"Name\\Tab\t-JP_HY2.End' + '"\n')
 PY
 status2=$(MOCK_WIFI_LINE_FILE="$ROOT/ssid.txt" /bin/sh "$MOD/ctl.sh" status)
 printf '%s' "$status2" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
-assert d["currentWifiSsid"] == "Evil\"Name\\Tab\tEnd", repr(d["currentWifiSsid"])
+assert d["currentWifiSsid"] == "Evil\"Name\\Tab\t-JP_HY2.End", repr(d["currentWifiSsid"])
 ' || fail "json_escape did not preserve/escape hostile SSID"
-pass "JSON escaping handles quote, backslash and TAB"
+pass "JSON escaping handles quote, backslash, TAB and preserves '-'/'_' punctuation"
 
 # Redacted streaming logs (fake mihomo emitted token/bearer/secret at startup).
 for i in $(seq 1 30); do grep -Fq "REDACTED_URL" "$DATA/run/mihomo.log" 2>/dev/null && break; sleep 0.1; done

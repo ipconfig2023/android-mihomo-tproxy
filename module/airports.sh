@@ -17,7 +17,17 @@ valid_airport_name() {
 '*|*'
 '*) return 1 ;; esac
   # Reject C0/DEL controls; printable Unicode names are allowed.
-  [ "$(printf '%s' "$_an" | tr -d '\000-\037\177')" = "$_an" ]
+  # Use AWK, not toybox tr octal ranges, which can mis-handle '-'/'_' on device.
+  printf '%s' "$_an" | LC_ALL=C "$BUSYBOX" awk '
+    BEGIN { bad = 0 }
+    {
+      for (i = 1; i <= length($0); i++) {
+        c = substr($0, i, 1)
+        for (k = 1; k < 32; k++) if (c == sprintf("%c", k)) { bad = 1; exit }
+        if (c == sprintf("%c", 127)) { bad = 1; exit }
+      }
+    }
+    END { exit bad ? 1 : 0 }'
 }
 
 valid_airport_url() {

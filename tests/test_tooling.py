@@ -549,6 +549,11 @@ class StaticSecurityAssertions(unittest.TestCase):
         # names travel over stdin and only the built-in main selector changes.
         for selection_marker in ("performNodeSelect(n.name, false)", "performNodeSelect(snap.auto.group, true)", 'runRoot(CTL + "ui-select-node", target + "\\n")', '"恢复自动选择 ↻"', "点击任意节点即可切换当前主线路"):
             self.assertIn(selection_marker, java)
+        self.assertIn("节点已失效或不在主选择列表", ctl)
+        self.assertIn("节点已失效或不在主选择列表", java)
+        # Android toybox tr octal ranges corrupted '-'/'_'; json_escape must
+        # use explicit AWK control-byte replacement and preserve punctuation.
+        self.assertNotIn("tr '\\000-\\010", ctl)
 
     def test_airport_runtime_generator_supports_add_delete_and_keeps_original_fallback(self):
         gawk = shutil.which("gawk")

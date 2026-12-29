@@ -742,7 +742,7 @@ public class MainActivity extends Activity {
             boolean ok = r.code == 0 && result != null && result.optBoolean("ok", false);
             NodeSnapshot snap = parseNodeSnapshot(runRoot(CTL + "ui-nodes", null).output);
             JSONObject status = extractJson(runRoot(CTL + "ui-status", null).output);
-            String error = result == null ? "节点切换失败" : result.optString("error", "节点切换失败");
+            String error = result == null ? "节点已失效或不在主选择列表中" : result.optString("error", "节点已失效或不在主选择列表中");
             main.post(() -> {
                 nodeSelecting = false;
                 if (destroyed) return;

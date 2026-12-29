@@ -9,16 +9,31 @@ json_escape() {
   # Valid JSON string escaping for arbitrary status text:
   # backslash, quote, CR, LF, TAB are escaped; other C0 controls and DEL are
   # replaced by a space so a hostile SSID/error message cannot break the JSON.
-  printf '%s' "$1" \
-    | tr '\000-\010\013\014\016-\037\177' ' ' \
-    | awk 'BEGIN { ORS = "" } {
-        gsub(/\\/, "\\\\")
-        gsub(/"/, "\\\"")
-        gsub(/\r/, "\\r")
-        gsub(/\t/, "\\t")
-        if (NR > 1) printf "\\n"
-        printf "%s", $0
-      }'
+  # Do not use tr character ranges here: Android toybox tr corrupts ordinary
+  # punctuation such as '-' and '_' when given multi-range octal SET1.
+  printf '%s' "$1" | awk '
+    BEGIN { ORS = "" }
+    function clean(s,   out, i, c, k, bad) {
+      out = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1); bad = 0
+        if (c != "\t" && c != "\r") {
+          for (k = 1; k < 32; k++) if (c == sprintf("%c", k)) { bad = 1; break }
+        }
+        if (c == sprintf("%c", 127)) bad = 1
+        out = out (bad ? " " : c)
+      }
+      return out
+    }
+    {
+      line = clean($0)
+      gsub(/\\/, "\\\\", line)
+      gsub(/"/, "\\\"", line)
+      gsub(/\r/, "\\r", line)
+      gsub(/\t/, "\\t", line)
+      if (NR > 1) printf "\\n"
+      printf "%s", line
+    }'
 }
 
 cmd_status() {
@@ -179,7 +194,7 @@ case "$cmd" in
       exit 0
     fi
     lock_release
-    printf '{"ok":false,"error":"切换失败，节点可能已失效或不在主选择组中"}\n'
+    printf '{"ok":false,"error":"节点已失效或不在主选择列表中"}\n'
     exit 1
     ;;
   airports-list)
