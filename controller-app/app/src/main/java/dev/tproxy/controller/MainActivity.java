@@ -216,12 +216,14 @@ public class MainActivity extends Activity {
         // Header -----------------------------------------------------------
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setGravity(Gravity.TOP);
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = textView("TProxy 控制台", 12, TEXT, true);
+        titles.setGravity(Gravity.TOP);
+        titles.setPadding(0, dp(16), 0, 0);
+        TextView title = textView("TProxy 控制台", 14, DANGER, true);
+        title.setGravity(Gravity.START);
         titles.addView(title);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -504,7 +506,8 @@ public class MainActivity extends Activity {
         card.view.setClickable(true);
         card.view.setFocusable(true);
         card.title = textView(title, 14, TEXT, true);
-        card.view.addView(card.title);
+        card.title.setGravity(Gravity.CENTER);
+        card.view.addView(card.title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return card;
     }
 

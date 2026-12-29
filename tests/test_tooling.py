@@ -527,13 +527,20 @@ class StaticSecurityAssertions(unittest.TestCase):
         # The launcher icon stays installed, while the in-app page header shows
         # text only at the same 12sp size as the top-right status label.
         self.assertNotIn("R.drawable.ic_app", java)
-        self.assertIn('textView("TProxy 控制台", 12, TEXT, true)', java)
+        self.assertIn('textView("TProxy 控制台", 14, DANGER, true)', java)
         self.assertIn('textView("读取中…", 12, MUTED, true)', java)
         # Header sits slightly lower; status text has white background and no outline.
         self.assertIn("root.setPadding(dp(16), dp(36), dp(16), dp(10))", java)
         self.assertIn('setStatusIndicator("运行中", ACCENT, BREATH_GREEN, true)', java)
         self.assertIn("statusPill.setBackground(rounded(CARD, 20, CARD, 0))", java)
         self.assertIn("private void setStatusIndicator(String label, int textColor, int dotColor, boolean breathing)", java)
+        # Left title is red at the same 14sp bold size as centered mode labels;
+        # it is lowered independently while right status stays anchored on top.
+        self.assertIn("header.setGravity(Gravity.TOP)", java)
+        self.assertIn("titles.setPadding(0, dp(16), 0, 0)", java)
+        self.assertIn("card.title = textView(title, 14, TEXT, true)", java)
+        self.assertIn("card.title.setGravity(Gravity.CENTER)", java)
+        self.assertIn("new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)", java)
 
     def test_airport_runtime_generator_supports_add_delete_and_keeps_original_fallback(self):
         gawk = shutil.which("gawk")
