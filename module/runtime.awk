@@ -33,14 +33,6 @@ function emit_providers(   i, id, url) {
     id = IDS[i]; url = URLS[id]
     emit_provider(id, url, id, 1, "")
   }
-  for (i = 1; i <= ID_COUNT; i++) {
-    id = IDS[i]; url = URLS[id]
-    emit_provider(id "_stable", url, id "_stable", 0, STABLE_FILTER)
-  }
-  for (i = 1; i <= ID_COUNT; i++) {
-    id = IDS[i]; url = URLS[id]
-    emit_provider(id "_ai", url, id "_ai", 0, AI_FILTER)
-  }
 }
 
 function emit_provider(key, url, pathbase, health, filter) {
@@ -71,19 +63,8 @@ function emit_groups(   i) {
   print "- name: \"🔰 节点选择\""
   print "  type: select"
   print "  proxies: [\"⚡ 低延迟自动\", \"♻️ 稳定回退\", \"🚥 故障转移\", \"🎯 全球直连\", \"🎛 负载均衡\"]"
-  print "  use:"
-  emit_originals("  - ")
-
-  print "- name: \"♻️ 稳定回退\""
-  print "  type: fallback"
-  print "  url: https://www.gstatic.com/generate_204"
-  print "  interval: 300"
-  print "  lazy: false"
-  print "  timeout: 5000"
-  print "  max-failed-times: 3"
-  print "  use:"
-  for (i = 1; i <= ID_COUNT; i++) print "  - " IDS[i] "_stable"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"⚡ 低延迟自动\""
   print "  type: url-test"
@@ -93,24 +74,34 @@ function emit_groups(   i) {
   print "  timeout: 5000"
   print "  max-failed-times: 3"
   print "  lazy: false"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
+
+  print "- name: \"♻️ 稳定回退\""
+  print "  type: fallback"
+  print "  url: https://www.gstatic.com/generate_204"
+  print "  interval: 300"
+  print "  timeout: 5000"
+  print "  max-failed-times: 3"
+  print "  lazy: false"
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"🎯 全球直连\""
   print "  type: select"
   print "  proxies: [DIRECT]"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"🚥 故障转移\""
   print "  type: fallback"
   print "  url: https://www.gstatic.com/generate_204"
   print "  interval: 300"
-  print "  lazy: true"
   print "  timeout: 5000"
   print "  max-failed-times: 3"
-  print "  use:"
-  emit_originals("  - ")
+  print "  lazy: true"
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"🎛 负载均衡\""
   print "  type: load-balance"
@@ -118,49 +109,50 @@ function emit_groups(   i) {
   print "  interval: 900"
   print "  lazy: true"
   print "  strategy: consistent-hashing"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"🤖 人工智能\""
   print "  type: fallback"
   print "  url: https://www.google.com/generate_204"
   print "  interval: 600"
-  print "  lazy: false"
   print "  timeout: 5000"
   print "  max-failed-times: 3"
-  print "  use:"
-  for (i = 1; i <= ID_COUNT; i++) print "  - " IDS[i] "_ai"
-  emit_originals("  - ")
+  print "  lazy: false"
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
+  print "  filter: \"" esc(AI_FILTER) "\""
+  print "  empty-fallback: REJECT"
 
   print "- name: \"📲 电报消息\""
   print "  type: select"
   print "  proxies: [\"🔰 节点选择\", \"♻️ 稳定回退\", \"🎯 全球直连\"]"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"🎮 游戏平台\""
   print "  type: select"
   print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"Ⓜ️ 微软服务\""
   print "  type: select"
   print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"🍎 苹果服务\""
   print "  type: select"
   print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 
   print "- name: \"🐟 漏网之鱼\""
   print "  type: select"
   print "  proxies: [\"🔰 节点选择\", \"♻️ 稳定回退\", \"🎯 全球直连\"]"
-  print "  use:"
-  emit_originals("  - ")
+  print "  include-all-providers: true"
+  print "  include-all-proxies: false"
 }
 
 BEGIN {

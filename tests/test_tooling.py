@@ -65,7 +65,7 @@ class RenderConfigTests(unittest.TestCase):
         rendered = (self.out / "runtime.yaml").read_text(encoding="utf-8")
         self.assertTrue(rendered.startswith("# tproxy-runtime: generated-by-render-config-v1\n"))
         cfg = yaml.safe_load(rendered)
-        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "ovo_stable", "mj_stable", "ovo_ai", "mj_ai"])
+        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj"])
         self.assertEqual({p["interval"] for p in cfg["proxy-providers"].values()}, {86400})
         self.assertEqual({p["proxy"] for p in cfg["proxy-providers"].values()}, {"DIRECT"})
         for name in ("ovo", "mj"):
@@ -80,11 +80,13 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(cfg["find-process-mode"], "off", "YAML must keep the string off, not boolean false")
         self.assertEqual(cfg["proxy-groups"][0]["proxies"][0], "⚡ 低延迟自动")
         self.assertEqual(cfg["proxy-groups"][0]["proxies"][1], "♻️ 稳定回退")
-        self.assertEqual(set(cfg["proxy-groups"][0]["use"]), {"ovo", "mj"})
+        self.assertIs(cfg["proxy-groups"][0]["include-all-providers"], True)
+        self.assertNotIn("use", cfg["proxy-groups"][0])
         groups = {g["name"]: g for g in cfg["proxy-groups"]}
         auto = groups["♻️ 稳定回退"]
         self.assertEqual(auto["type"], "fallback")
-        self.assertEqual(auto["use"], ["ovo_stable", "mj_stable", "ovo", "mj"])
+        self.assertIs(auto["include-all-providers"], True)
+        self.assertNotIn("use", auto)
         self.assertNotIn("filter", auto, "filtering belongs to provider clones so unfiltered fallback is always present")
         self.assertEqual(auto["interval"], 300)
         self.assertEqual((auto["timeout"], auto["max-failed-times"]), (5000, 3))
@@ -92,25 +94,26 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(auto["url"], "https://www.gstatic.com/generate_204")
         fast = groups["⚡ 低延迟自动"]
         self.assertEqual(fast["type"], "url-test")
-        self.assertEqual(fast["use"], ["ovo", "mj"])
+        self.assertIs(fast["include-all-providers"], True)
+        self.assertNotIn("use", fast)
         self.assertEqual((fast["url"], fast["interval"], fast["tolerance"], fast["timeout"], fast["max-failed-times"], fast["lazy"]), ("https://www.gstatic.com/generate_204", 300, 80, 5000, 3, False))
-        self.assertNotIn("ovo_stable", fast["use"])
         self.assertEqual(groups["🚥 故障转移"]["interval"], 300)
         self.assertIs(groups["🚥 故障转移"]["lazy"], True)
         self.assertEqual(groups["🎛 负载均衡"]["interval"], 900)
         self.assertIs(groups["🎛 负载均衡"]["lazy"], True)
         ai = groups["🤖 人工智能"]
         self.assertEqual(ai["type"], "fallback")
-        self.assertEqual(ai["use"], ["ovo_ai", "mj_ai", "ovo", "mj"])
-        self.assertNotIn("filter", ai)
+        self.assertEqual((ai["include-all-providers"], ai["empty-fallback"]), (True, "REJECT"))
+        self.assertIn("filter", ai)
         self.assertEqual(ai["interval"], 600)
         self.assertIs(ai["lazy"], False)
         self.assertEqual((ai["timeout"], ai["max-failed-times"]), (5000, 3))
         # Filters must be broad/generic, containing neither complete author
         # node names nor an airport-specific exact match.
         providers = cfg["proxy-providers"]
-        stable_patterns = [providers[n]["filter"] for n in ("ovo_stable", "mj_stable")]
-        ai_patterns = [providers[n]["filter"] for n in ("ovo_ai", "mj_ai")]
+        self.assertEqual(set(providers), {"ovo", "mj"})
+        stable_patterns = []
+        ai_patterns = [ai["filter"]]
         for pattern in stable_patterns + ai_patterns:
             for personal_name in ("新加坡1X-Reality", "香港WAP-优化", "美国LA-优化-GPT", "英国-优化-GPT"):
                 self.assertNotIn(personal_name, pattern)
@@ -127,35 +130,31 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(cfg["secret"], secret)
 
     @unittest.skipIf(yaml is None, "PyYAML not installed")
-    def test_generic_filters_match_other_airports_and_empty_falls_back(self):
+    def test_generic_filters_match_other_airports_and_empty_fails_closed(self):
         template = yaml.safe_load((ROOT / "config/runtime.example.yaml").read_text(encoding="utf-8"))
         groups = {g["name"]: g for g in template["proxy-groups"]}
         providers = template["proxy-providers"]
-        stable_rx = [re.compile(providers[n]["filter"]) for n in ("ovo_stable", "mj_stable")]
-        ai_rx = [re.compile(providers[n]["filter"]) for n in ("ovo_ai", "mj_ai")]
-        # Names deliberately unlike the author's providers.
-        generic_matches = ["东京-优化", "US-Seattle-Reality", "伦敦-Vless", "GPT-新加坡", "SG-Trojan"]
-        for name in generic_matches:
-            for rx in stable_rx:
-                self.assertIsNotNone(rx.search(name), name)
+        self.assertEqual(set(providers), {"ovo", "mj"})
+        ai = groups["🤖 人工智能"]
+        ai_rx = re.compile(ai["filter"])
+        self.assertEqual(ai["type"], "fallback")
+        self.assertIs(ai["include-all-providers"], True)
+        self.assertEqual(ai["empty-fallback"], "REJECT")
+        self.assertNotIn("use", ai)
+        # Keyword filters are only a candidate pool and never proof of quality.
+        self.assertEqual(groups["⚡ 低延迟自动"]["type"], "url-test")
+        self.assertNotIn("filter", groups["⚡ 低延迟自动"])
+        self.assertNotIn("filter", groups["♻️ 稳定回退"])
+        self.assertIs(groups["⚡ 低延迟自动"]["include-all-providers"], True)
+        self.assertIs(groups["♻️ 稳定回退"]["include-all-providers"], True)
         for name in ("新加坡-优化-GPT", "日本JP-Reality", "US-LA-优化", "伦敦-Vless", "GPT-新加坡"):
-            for rx in ai_rx:
-                self.assertIsNotNone(rx.search(name), name)
-        # Different naming with no stable keyword matches nothing; the outer
-        # fallback groups guarantee a route through the main pools.
-        unrelated = ["RandomNode-01", "香港HK-HY2", "新加坡SG-HY2", "日本JP-A", "AnyTLS-Unknown"]
-        self.assertTrue(all(rx.search(n) is None for rx in stable_rx for n in unrelated))
-        self.assertTrue(all(rx.search(n) is None for rx in ai_rx for n in unrelated))
-        self.assertEqual(groups["♻️ 稳定回退"]["type"], "fallback")
-        self.assertEqual(groups["♻️ 稳定回退"]["use"][-2:], ["ovo", "mj"])
-        self.assertEqual(groups["🤖 人工智能"]["type"], "fallback")
-        self.assertEqual(groups["🤖 人工智能"]["use"][-2:], ["ovo", "mj"])
-        # Provider-level filters on optional clones keep original ovo/mj
-        # unfiltered, so both fallback groups always include the main pool.
-        self.assertEqual(providers["ovo_stable"]["url"], "__SUBSCRIPTION_URL__")
-        self.assertEqual(providers["ovo_ai"]["url"], "__SUBSCRIPTION_URL__")
-        self.assertEqual(providers["mj_stable"]["url"], "__SUBSCRIPTION_URL_2__")
-        self.assertEqual(providers["mj_ai"]["url"], "__SUBSCRIPTION_URL_2__")
+            self.assertIsNotNone(ai_rx.search(name), name)
+        for name in ("RandomNode-01", "香港HK-HY2", "新加坡SG-HY2", "日本JP-A", "AnyTLS-Unknown"):
+            self.assertIsNone(ai_rx.search(name), name)
+        for provider in providers.values():
+            self.assertNotIn("filter", provider)
+        self.assertIs(providers["ovo"]["health-check"]["enable"], True)
+        self.assertEqual(providers["ovo"]["health-check"]["interval"], 300)
         # No group reference cycles (walking nested groups must terminate).
         def visit(name, stack):
             self.assertNotIn(name, stack, "group reference cycle: " + " -> ".join(stack + [name]))
@@ -173,11 +172,11 @@ class RenderConfigTests(unittest.TestCase):
         r = self.render("--subscription-url", "https://a.example/sub?token=DUMMY_A")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         cfg = yaml.safe_load((self.out / "runtime.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "ovo_stable", "ovo_ai"])
+        self.assertEqual(list(cfg["proxy-providers"]), ["ovo"])
         for group in cfg["proxy-groups"]:
             self.assertTrue(all(not name.startswith("mj") for name in group.get("use", [])))
-        self.assertEqual(cfg["proxy-groups"][0]["use"], ["ovo"])
-        self.assertEqual(cfg["proxy-groups"][1]["use"], ["ovo_stable", "ovo"])
+            self.assertIs(group["include-all-providers"], True)
+        self.assertEqual(cfg["proxy-groups"][0]["proxies"][:2], ["⚡ 低延迟自动", "♻️ 稳定回退"])
 
     def test_placeholder_rejected(self):
         r = self.render("--subscription-url", "https://your-airport.example/sub?token=YOUR_SUBSCRIPTION_TOKEN")
@@ -638,14 +637,19 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertTrue(text.startswith("# tproxy-runtime: generated-by-render-config-v1\n"))
         self.assertEqual(cfg["secret"], secret)
         self.assertEqual(cfg["find-process-mode"], "off")
-        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "air1", "ovo_stable", "mj_stable", "air1_stable", "ovo_ai", "mj_ai", "air1_ai"])
+        self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "air1"])
         groups = {g["name"]: g for g in cfg["proxy-groups"]}
-        self.assertEqual(groups["♻️ 稳定回退"]["use"], ["ovo_stable", "mj_stable", "air1_stable", "ovo", "mj", "air1"])
-        self.assertEqual(groups["🤖 人工智能"]["use"], ["ovo_ai", "mj_ai", "air1_ai", "ovo", "mj", "air1"])
-        self.assertEqual(groups["🔰 节点选择"]["use"], ["ovo", "mj", "air1"])
+        for group in groups.values():
+            self.assertNotIn("use", group)
+            self.assertIs(group["include-all-providers"], True)
+            self.assertIs(group["include-all-proxies"], False)
+        self.assertNotIn("filter", groups["♻️ 稳定回退"])
+        self.assertNotIn("filter", groups["⚡ 低延迟自动"])
+        self.assertEqual(groups["🤖 人工智能"]["empty-fallback"], "REJECT")
+        self.assertIn("filter", groups["🤖 人工智能"])
         self.assertEqual(groups["🔰 节点选择"]["proxies"][:2], ["⚡ 低延迟自动", "♻️ 稳定回退"])
         fast = groups["⚡ 低延迟自动"]
-        self.assertEqual((fast["type"], fast["use"]), ("url-test", ["ovo", "mj", "air1"]))
+        self.assertEqual(fast["type"], "url-test")
         self.assertEqual((fast["interval"], fast["tolerance"], fast["timeout"], fast["max-failed-times"], fast["lazy"]), (300, 80, 5000, 3, False))
         self.assertEqual(groups["♻️ 稳定回退"]["type"], "fallback")
         self.assertEqual((groups["♻️ 稳定回退"]["timeout"], groups["♻️ 稳定回退"]["max-failed-times"]), (5000, 3))
@@ -666,10 +670,12 @@ class StaticSecurityAssertions(unittest.TestCase):
             )
         cfg2 = yaml.safe_load(result2.stdout)
         self.assertNotIn("mj", cfg2["proxy-providers"])
-        self.assertEqual(cfg2["proxy-groups"][1]["use"], ["ovo_stable", "ovo"])
         groups2 = {g["name"]: g for g in cfg2["proxy-groups"]}
-        self.assertEqual(groups2["⚡ 低延迟自动"]["use"], ["ovo"])
-        self.assertEqual(groups2["🤖 人工智能"]["use"], ["ovo_ai", "ovo"])
+        self.assertEqual(list(cfg2["proxy-providers"]), ["ovo"])
+        self.assertEqual(groups2["⚡ 低延迟自动"]["include-all-providers"], True)
+        self.assertEqual(groups2["🤖 人工智能"]["empty-fallback"], "REJECT")
+        for name in ("ovo_stable", "ovo_ai"):
+            self.assertNotIn(name, cfg2["proxy-providers"])
         airports = self.read("module/airports.sh")
         for marker in ("airport_add_from_stdin", "airport_delete", "airport_refresh", "airports_list_json"):
             self.assertIn(marker, airports)

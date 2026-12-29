@@ -1,9 +1,4 @@
-# mihomo runtime template for root TPROXY on Android.
-# Render it with scripts/render-config.py so the placeholders below and the
-# API secret are filled without committing real credentials to git.
-#
-# Device path: /data/adb/tproxy_meta/profiles/main/runtime.yaml (mode 600)
-
+# TProxy runtime template: one HTTP provider per airport; native groups select/filter nodes.
 mode: rule
 tproxy-port: 7893
 mixed-port: 7890
@@ -16,10 +11,10 @@ authentication: []
 ipv6: false
 log-level: warning
 external-controller: 127.0.0.1:19093
-secret: "__API_SECRET__"
+secret: __API_SECRET__
 unified-delay: true
 tcp-concurrent: true
-find-process-mode: "off"   # quote: unquoted YAML 1.1 off becomes boolean false
+find-process-mode: 'off'
 keep-alive-interval: 15
 keep-alive-idle: 15
 disable-keep-alive: false
@@ -28,14 +23,11 @@ geo-auto-update: true
 geo-update-interval: 24
 global-ua: mihomo/1.19.35
 hosts: {}
-
 tun:
   enable: false
-
 profile:
   store-selected: true
   store-fake-ip: false
-
 sniffer:
   enable: true
   force-dns-mapping: true
@@ -43,13 +35,19 @@ sniffer:
   override-destination: true
   sniff:
     HTTP:
-      ports: [80, "8080-8880"]
+      ports:
+      - 80
+      - 8080-8880
       override-destination: true
     TLS:
-      ports: [443, 8443, 5228]
+      ports:
+      - 443
+      - 8443
+      - 5228
     QUIC:
-      ports: [443, 8443]
-
+      ports:
+      - 443
+      - 8443
 dns:
   enable: true
   listen: 127.0.0.1:1053
@@ -57,220 +55,165 @@ dns:
   enhanced-mode: redir-host
   use-hosts: true
   respect-rules: true
-  default-nameserver: [223.5.5.5, 119.29.29.29]
-  proxy-server-nameserver: [223.5.5.5, 119.29.29.29]
-  direct-nameserver: [223.5.5.5, 119.29.29.29]
+  default-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  proxy-server-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
+  direct-nameserver:
+  - 223.5.5.5
+  - 119.29.29.29
   direct-nameserver-follow-policy: false
   nameserver-policy:
-    "geosite:cn,private": [223.5.5.5, 119.29.29.29]
+    geosite:cn,private:
+    - 223.5.5.5
+    - 119.29.29.29
   nameserver:
-    - https://1.1.1.1/dns-query
-    - https://8.8.8.8/dns-query
-
-# Each provider URL is a secret: it usually embeds the subscription token.
-# Keep generated runtime files and cached provider files off git.
-# "ovo" is required. "mj" is optional; render-config.py removes it when no
-# second URL is supplied.
+  - https://1.1.1.1/dns-query
+  - https://8.8.8.8/dns-query
 proxy-providers:
   ovo:
     type: http
-    url: "__SUBSCRIPTION_URL__"
-    interval: 86400            # refresh once a day
-    path: ./ovo_provider.yaml  # relative to this profile's workdir
-    proxy: DIRECT              # never route the subscription fetch through itself
+    url: __SUBSCRIPTION_URL__
+    interval: 86400
+    path: ./ovo_provider.yaml
+    proxy: DIRECT
     header:
       User-Agent:
-        - "clash.meta/1.19.35"
+      - clash.meta/1.19.35
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
       interval: 300
-    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
-
+    exclude-filter: 剩余|到期|重置|海外用户|纯IPV6
   mj:
     type: http
-    url: "__SUBSCRIPTION_URL_2__"
+    url: __SUBSCRIPTION_URL_2__
     interval: 86400
     path: ./mj_provider.yaml
     proxy: DIRECT
     header:
       User-Agent:
-        - "clash.meta/1.19.35"
+      - clash.meta/1.19.35
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
       interval: 300
-    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
-
-  # Filtered provider clones. Keeping filtering at provider level (instead of a
-  # group filter that may yield mihomo's synthetic COMPATIBLE node) lets a
-  # fallback group list preferred nodes first and the unfiltered main providers
-  # last. If a filter matches nothing, the group still contains ovo/mj below
-  # and therefore falls back to the normal main node pool.
-  ovo_stable:
-    type: http
-    url: "__SUBSCRIPTION_URL__"
-    interval: 86400
-    path: ./ovo_stable_provider.yaml
-    proxy: DIRECT
-    header:
-      User-Agent:
-        - "clash.meta/1.19.35"
-    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
-    filter: "(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)"
-
-  mj_stable:
-    type: http
-    url: "__SUBSCRIPTION_URL_2__"
-    interval: 86400
-    path: ./mj_stable_provider.yaml
-    proxy: DIRECT
-    header:
-      User-Agent:
-        - "clash.meta/1.19.35"
-    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
-    filter: "(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)"
-
-  ovo_ai:
-    type: http
-    url: "__SUBSCRIPTION_URL__"
-    interval: 86400
-    path: ./ovo_ai_provider.yaml
-    proxy: DIRECT
-    header:
-      User-Agent:
-        - "clash.meta/1.19.35"
-    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
-    filter: "(?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))"
-
-  mj_ai:
-    type: http
-    url: "__SUBSCRIPTION_URL_2__"
-    interval: 86400
-    path: ./mj_ai_provider.yaml
-    proxy: DIRECT
-    header:
-      User-Agent:
-        - "clash.meta/1.19.35"
-    exclude-filter: "剩余|到期|重置|海外用户|纯IPV6"
-    filter: "(?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))"
-
-# Groups reference only stable group names plus provider nodes via "use".
-# They stay valid when an airport renames, adds or removes nodes.
+    exclude-filter: 剩余|到期|重置|海外用户|纯IPV6
 proxy-groups:
-  # First entry is the default on a fresh cache. "♻️ 稳定回退" is the
-  # native fallback group; "⚡ 低延迟自动" is the native url-test group.
-  # fallback is a priority disaster-recovery chooser, NOT a lowest-latency chooser.
-  - name: "🔰 节点选择"
-    type: select
-    proxies: ["⚡ 低延迟自动", "♻️ 稳定回退", "🚥 故障转移", "🎯 全球直连", "🎛 负载均衡"]
-    use: [ovo, mj]
-
-  # Stable fallback / priority disaster recovery (mihomo fallback): while the
-  # current member responds, it stays selected; on failure the first healthy
-  # candidate in list order is used. It does not compare all nodes' latency.
-  # Stable-keyword clones come first, then unfiltered originals in registry
-  # order. Names such as 优化/专线/Reality/GPT only form a candidate pool and are
-  # not proof of measured quality. Unfiltered originals are always appended so
-  # unknown airport naming still has every node available.
-  - name: "♻️ 稳定回退"
-    type: fallback
-    url: https://www.gstatic.com/generate_204
-    interval: 300
-    timeout: 5000
-    max-failed-times: 3
-    lazy: false
-    use: [ovo_stable, mj_stable, ovo, mj]
-
-  # Low-latency automatic (mihomo url-test): all candidates come from the
-  # unfiltered original providers, each with provider-level health-check enabled
-  # every 300s. The native group reads those results and only moves away from
-  # the current choice when another member is better by > tolerance ms.
-  # tolerance=80 suppresses switching on a few-millisecond noise difference.
-  # No custom scoring algorithm and no claims about UDP/bandwidth quality.
-  - name: "⚡ 低延迟自动"
-    type: url-test
-    url: https://www.gstatic.com/generate_204
-    interval: 300
-    tolerance: 80
-    timeout: 5000
-    max-failed-times: 3
-    lazy: false
-    use: [ovo, mj]
-
-  - name: "🎯 全球直连"
-    type: select
-    proxies: [DIRECT]
-    use: [ovo, mj]
-
-  - name: "🚥 故障转移"
-    type: fallback
-    url: https://www.gstatic.com/generate_204
-    interval: 300
-    timeout: 5000
-    max-failed-times: 3
-    lazy: true
-    use: [ovo, mj]
-
-  - name: "🎛 负载均衡"
-    type: load-balance
-    url: https://www.gstatic.com/generate_204
-    interval: 900
-    lazy: true
-    strategy: consistent-hashing
-    use: [ovo, mj]
-
-  # ChatGPT/OpenAI entry. The first two AI-filtered provider clones contribute
-  # broad supported-region + stable-keyword nodes first; the unfiltered main
-  # ovo/mj pools are appended last as an always-present fallback. If the AI
-  # filter matches nothing, this group therefore uses the ordinary main pool
-  # rather than an empty group or a direct COMPATIBLE placeholder.
-  - name: "🤖 人工智能"
-    type: fallback
-    url: https://www.google.com/generate_204
-    interval: 600
-    timeout: 5000
-    max-failed-times: 3
-    lazy: false
-    use: [ovo_ai, mj_ai, ovo, mj]
-
-  - name: "📲 电报消息"
-    type: select
-    proxies: ["🔰 节点选择", "♻️ 稳定回退", "🎯 全球直连"]
-    use: [ovo, mj]
-
-  - name: "🎮 游戏平台"
-    type: select
-    proxies: [DIRECT, "🔰 节点选择", "♻️ 稳定回退"]
-    use: [ovo, mj]
-
-  - name: "Ⓜ️ 微软服务"
-    type: select
-    proxies: [DIRECT, "🔰 节点选择", "♻️ 稳定回退"]
-    use: [ovo, mj]
-
-  - name: "🍎 苹果服务"
-    type: select
-    proxies: [DIRECT, "🔰 节点选择", "♻️ 稳定回退"]
-    use: [ovo, mj]
-
-  - name: "🐟 漏网之鱼"
-    type: select
-    proxies: ["🔰 节点选择", "♻️ 稳定回退", "🎯 全球直连"]
-    use: [ovo, mj]
-
-# Generic rules. The deployed phone used the larger rule list from its own
-# subscription; this compact set routes CN direct and everything else via the
-# final group. Add your own rules above MATCH as needed.
+- name: 🔰 节点选择
+  type: select
+  proxies:
+  - ⚡ 低延迟自动
+  - ♻️ 稳定回退
+  - 🚥 故障转移
+  - 🎯 全球直连
+  - 🎛 负载均衡
+  include-all-providers: true
+  include-all-proxies: false
+- name: ♻️ 稳定回退
+  type: fallback
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  timeout: 5000
+  max-failed-times: 3
+  lazy: false
+  include-all-providers: true
+  include-all-proxies: false
+- name: ⚡ 低延迟自动
+  type: url-test
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  tolerance: 80
+  timeout: 5000
+  max-failed-times: 3
+  lazy: false
+  include-all-providers: true
+  include-all-proxies: false
+- name: 🎯 全球直连
+  type: select
+  proxies:
+  - DIRECT
+  include-all-providers: true
+  include-all-proxies: false
+- name: 🚥 故障转移
+  type: fallback
+  url: https://www.gstatic.com/generate_204
+  interval: 300
+  timeout: 5000
+  max-failed-times: 3
+  lazy: true
+  include-all-providers: true
+  include-all-proxies: false
+- name: 🎛 负载均衡
+  type: load-balance
+  url: https://www.gstatic.com/generate_204
+  interval: 900
+  lazy: true
+  strategy: consistent-hashing
+  include-all-providers: true
+  include-all-proxies: false
+- name: 🤖 人工智能
+  type: fallback
+  url: https://www.google.com/generate_204
+  interval: 600
+  timeout: 5000
+  max-failed-times: 3
+  lazy: false
+  include-all-providers: true
+  include-all-proxies: false
+  filter: (?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))
+  empty-fallback: REJECT
+- name: 📲 电报消息
+  type: select
+  proxies:
+  - 🔰 节点选择
+  - ♻️ 稳定回退
+  - 🎯 全球直连
+  include-all-providers: true
+  include-all-proxies: false
+- name: 🎮 游戏平台
+  type: select
+  proxies:
+  - DIRECT
+  - 🔰 节点选择
+  - ♻️ 稳定回退
+  include-all-providers: true
+  include-all-proxies: false
+- name: Ⓜ️ 微软服务
+  type: select
+  proxies:
+  - DIRECT
+  - 🔰 节点选择
+  - ♻️ 稳定回退
+  include-all-providers: true
+  include-all-proxies: false
+- name: 🍎 苹果服务
+  type: select
+  proxies:
+  - DIRECT
+  - 🔰 节点选择
+  - ♻️ 稳定回退
+  include-all-providers: true
+  include-all-proxies: false
+- name: 🐟 漏网之鱼
+  type: select
+  proxies:
+  - 🔰 节点选择
+  - ♻️ 稳定回退
+  - 🎯 全球直连
+  include-all-providers: true
+  include-all-proxies: false
 rules:
-  - "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
-  - "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"
-  - "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve"
-  - "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"
-  - "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"
-  - "DOMAIN-SUFFIX,local,DIRECT"
-  - "DOMAIN-SUFFIX,lan,DIRECT"
-  - "GEOSITE,private,DIRECT"
-  - "GEOSITE,cn,DIRECT"
-  - "GEOIP,CN,DIRECT"
-  - "MATCH,🐟 漏网之鱼"
+- IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+- IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+- IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+- IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+- IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+- DOMAIN-SUFFIX,local,DIRECT
+- DOMAIN-SUFFIX,lan,DIRECT
+- GEOSITE,private,DIRECT
+- GEOSITE,cn,DIRECT
+- GEOIP,CN,DIRECT
+- MATCH,🐟 漏网之鱼
