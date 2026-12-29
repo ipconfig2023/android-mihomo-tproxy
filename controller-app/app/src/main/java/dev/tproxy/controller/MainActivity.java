@@ -71,9 +71,9 @@ public class MainActivity extends Activity {
     private static final String CTL = "sh /data/adb/modules/tproxy_meta/ctl.sh ";
 
     // White + royal-blue palette.
-    private static final int BG = Color.parseColor("#F4F7FC");
+    private static final int BG = Color.parseColor("#FFFFFF");
     private static final int CARD = Color.parseColor("#FFFFFF");
-    private static final int CARD_DARK = Color.parseColor("#F7FAFF");
+    private static final int CARD_DARK = Color.parseColor("#FFFFFF");
     private static final int CARD_STROKE = Color.parseColor("#D6E0EE");
     private static final int INPUT = Color.parseColor("#FFFFFF");
     private static final int TEXT = Color.parseColor("#12213A");
@@ -218,16 +218,10 @@ public class MainActivity extends Activity {
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.ic_app);
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(42), dp(42));
-        logoLp.setMargins(0, 0, dp(10), 0);
-        header.addView(logo, logoLp);
-
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = textView("TProxy 控制台", 22, TEXT, true);
+        TextView title = textView("TProxy 控制台", 12, TEXT, true);
         titles.addView(title);
         header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 

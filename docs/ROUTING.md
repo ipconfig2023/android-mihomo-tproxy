@@ -181,7 +181,7 @@ ovo_ai / mj_ai  provider 级 filter（同一个 URL，各自独立 path）
 - `module/runtime.awk` 根据 `airports.tsv` 与 `module/runtime.static.yaml` 生成 runtime：每个机场产生原始 provider（含健康检查）、`_stable` 关键词副本、`_ai` 地区副本；自动组 `use` 为所有 `_stable` 按注册顺序后接所有原始 provider，AI 组为所有 `_ai` 后接所有原始 provider；其它选择组使用全部原始 provider。空注册表/渲染失败不会替换旧文件。
 - 新 runtime 先做设备语义校验与 `mihomo -t`，再原子替换 registry/runtime 并 `reconcile 1`；替换前备份当前 registry/runtime，内核启动失败时恢复两份备份并尝试重启旧配置。首次成功提交前保留 `runtime.pre-airports.bak`（mode 600），它是跨正常操作的持久回滚基线，不参与瞬态清理；模块卸载时由 `cleanup_uninstall_airport_state` 删除备份、注册表、缓存临时文件和 auth/API 残留。
 - `runtime.awk` 仅接收 `-v secret_file=<路径>` 并从 mode 600 文件读取单行 32 hex Secret，不接受 Secret 值参数。`lib.sh` 的统一 `tproxy_temp_register/cleanup` + EXIT/HUP/INT/TERM trap 管理认证配置、API/nodes 响应、runtime 临时文件和 rollback 文件；成功/失败/信号/磁盘写入失败后均删除瞬态，Host 用 `/proc/<pid>/cmdline` 验证无 Secret 字节。
-- 控制器白底正蓝主题：背景 `#F4F7FC`、卡片/输入框白色、主色 `#1D4ED8`/`#2563EB`、主文字 `#12213A`、选中态 `#E8F1FF`、警告橙色、危险红色；状态栏/导航栏白底深色图标。
+- 控制器纯白底正蓝主题（v1.3.5 页头仅文字、不显示应用内图标）：主页面/弹窗/列表页面背景与卡片/输入框均为纯白 `#FFFFFF`、主色 `#1D4ED8`/`#2563EB`、主文字 `#12213A`、选中态 `#E8F1FF`、警告橙色、危险红色；状态栏/导航栏白底深色图标。
 
 ### 手动刷新订阅
 

@@ -514,11 +514,21 @@ class StaticSecurityAssertions(unittest.TestCase):
             self.assertIn(breath_marker, java)
         self.assertIn("stopStatusBreath()", java[java.index("protected void onPause()"):java.index("protected void onDestroy()")])
         # White + royal-blue theme regression markers.
-        for color in ("#F4F7FC", "#FFFFFF", "#1D4ED8", "#12213A", "#E3EDFF"):
+        for color in ("#FFFFFF", "#1D4ED8", "#12213A", "#E3EDFF"):
             self.assertIn(color, java)
+        self.assertIn('BG = Color.parseColor("#FFFFFF")', java)
+        self.assertIn('CARD_DARK = Color.parseColor("#FFFFFF")', java)
+        self.assertNotIn("#F4F7FC", java)
+        self.assertNotIn("#F7FAFF", java)
         theme = self.read("controller-app/app/src/main/res/values/styles.xml")
         self.assertIn("Theme.Material.Light.NoActionBar", theme)
         self.assertIn("windowLightStatusBar\">true", theme)
+        self.assertIn('windowBackground">#FFFFFF', theme)
+        # The launcher icon stays installed, while the in-app page header shows
+        # text only at the same 12sp size as the top-right status label.
+        self.assertNotIn("R.drawable.ic_app", java)
+        self.assertIn('textView("TProxy 控制台", 12, TEXT, true)', java)
+        self.assertIn('textView("读取中…", 12, MUTED, true)', java)
 
     def test_airport_runtime_generator_supports_add_delete_and_keeps_original_fallback(self):
         gawk = shutil.which("gawk")
