@@ -44,8 +44,8 @@ The workflow decodes the keystore to a 600 file under `RUNNER_TEMP`, injects it 
 ## Published artifact checks
 
 ```sh
-apksigner verify --verbose --print-certs TProxyController-v1.3.5.apk
+apksigner verify --verbose --print-certs TProxyController-v1.3.6.apk
 # Signer #1 certificate SHA-256 digest:
 # 5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2
-sha256sum TProxyController-v1.3.5.apk
+sha256sum TProxyController-v1.3.6.apk
 ```

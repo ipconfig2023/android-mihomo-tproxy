@@ -211,7 +211,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(16), dp(30), dp(16), dp(10));
+        root.setPadding(dp(16), dp(36), dp(16), dp(10));
 
         // Header -----------------------------------------------------------
         LinearLayout header = new LinearLayout(this);
@@ -229,7 +229,7 @@ public class MainActivity extends Activity {
         statusPill.setOrientation(LinearLayout.HORIZONTAL);
         statusPill.setGravity(Gravity.CENTER);
         statusPill.setPadding(dp(11), dp(6), dp(12), dp(6));
-        statusPill.setBackground(rounded(CARD, 20, CARD_STROKE, 1));
+        statusPill.setBackground(rounded(CARD, 20, CARD, 0));
         statusPill.setOnClickListener(v -> refreshStatus());
         statusDot = new View(this);
         GradientDrawable initialDot = new GradientDrawable();
@@ -1402,12 +1402,14 @@ public class MainActivity extends Activity {
         statusBreath.start();
     }
 
-    private void setStatusIndicator(String label, int textColor, int dotColor, int bg, int stroke, boolean breathing) {
+    private void setStatusIndicator(String label, int textColor, int dotColor, boolean breathing) {
         if (statusPillText == null || statusDot == null) return;
         stopStatusBreath();
         statusPillText.setText(label);
         statusPillText.setTextColor(textColor);
-        statusPill.setBackground(rounded(bg, 20, stroke, 1));
+        // Top-right status text sits directly on the pure-white page: no border,
+        // no tinted capsule background.
+        statusPill.setBackground(rounded(CARD, 20, CARD, 0));
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
         dot.setColor(dotColor);
@@ -1427,11 +1429,11 @@ public class MainActivity extends Activity {
 
         boolean running = enabled && mihomoRunning && "active".equals(runtimeState);
         if (running) {
-            setStatusIndicator("运行中", ACCENT, BREATH_GREEN, ACCENT_BG, Color.parseColor("#93C5FD"), true);
+            setStatusIndicator("运行中", ACCENT, BREATH_GREEN, true);
         } else if ("off".equals(currentMode) && "stopped".equals(runtimeState)) {
-            setStatusIndicator("已关闭", MUTED, Color.parseColor("#94A3B8"), CARD, CARD_STROKE, false);
+            setStatusIndicator("已关闭", MUTED, Color.parseColor("#94A3B8"), false);
         } else {
-            setStatusIndicator("异常", DANGER, DANGER, DANGER_BG, Color.parseColor("#FCA5A5"), false);
+            setStatusIndicator("异常", DANGER, DANGER, false);
         }
 
         String detail;
@@ -1463,7 +1465,7 @@ public class MainActivity extends Activity {
     private void showConnectionError(String raw) {
         String msg = raw == null ? "" : raw.trim();
         if (msg.length() > 220) msg = msg.substring(0, 220) + "…";
-        setStatusIndicator("未连接", DANGER, DANGER, DANGER_BG, Color.parseColor("#FCA5A5"), false);
+        setStatusIndicator("未连接", DANGER, DANGER, false);
         statusDetail.setText("无法读取模块状态，请确认已安装 TProxy Meta 并授予 Root 权限");
         errorLine.setText(msg.isEmpty() ? "ctl.sh 没有返回状态" : msg);
         errorLine.setVisibility(View.VISIBLE);

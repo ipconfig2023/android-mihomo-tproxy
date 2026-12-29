@@ -529,6 +529,11 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertNotIn("R.drawable.ic_app", java)
         self.assertIn('textView("TProxy 控制台", 12, TEXT, true)', java)
         self.assertIn('textView("读取中…", 12, MUTED, true)', java)
+        # Header sits slightly lower; status text has white background and no outline.
+        self.assertIn("root.setPadding(dp(16), dp(36), dp(16), dp(10))", java)
+        self.assertIn('setStatusIndicator("运行中", ACCENT, BREATH_GREEN, true)', java)
+        self.assertIn("statusPill.setBackground(rounded(CARD, 20, CARD, 0))", java)
+        self.assertIn("private void setStatusIndicator(String label, int textColor, int dotColor, boolean breathing)", java)
 
     def test_airport_runtime_generator_supports_add_delete_and_keeps_original_fallback(self):
         gawk = shutil.which("gawk")
