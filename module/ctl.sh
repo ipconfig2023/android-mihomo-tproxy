@@ -151,6 +151,37 @@ case "$cmd" in
     # Raw /proxies JSON and credentials never leave the parser.
     mihomo_nodes_snapshot
     ;;
+  ui-select-node)
+    # Manually select the main node. The target name arrives on stdin so
+    # spaces/quotes/Unicode never become shell or curl command arguments.
+    # Only the built-in main selector may be changed; raw API objects and
+    # credentials are never returned.
+    IFS= read -r _ui_node || _ui_node=""
+    case "$_ui_node" in
+      ''|*'
+'*|*'
+'*) printf '{"ok":false,"error":"节点名称无效"}\n'; exit 1 ;;
+    esac
+    [ "${#_ui_node}" -le 256 ] || { printf '{"ok":false,"error":"节点名称过长"}\n'; exit 1; }
+    lock_acquire || { printf '{"ok":false,"error":"操作锁获取失败"}\n'; exit 1; }
+    load_state
+    if ! is_mihomo_running; then
+      lock_release
+      printf '{"ok":false,"error":"代理内核未运行"}\n'
+      exit 1
+    fi
+    _ui_node_json=$(json_escape "$_ui_node")
+    if API_TIMEOUT=10 mihomo_api_request PUT "/proxies/%F0%9F%94%B0%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9" "{\"name\":\"$_ui_node_json\"}"; then
+      # Existing sockets stay pinned to the previous outbound until closed.
+      API_TIMEOUT=8 mihomo_api_request DELETE /connections >/dev/null 2>&1 || true
+      lock_release
+      printf '{"ok":true,"selected":"%s"}\n' "$_ui_node_json"
+      exit 0
+    fi
+    lock_release
+    printf '{"ok":false,"error":"切换失败，节点可能已失效或不在主选择组中"}\n'
+    exit 1
+    ;;
   airports-list)
     load_state
     airports_list_json
@@ -577,7 +608,7 @@ case "$cmd" in
     printf '{"uuid":"%s","bytes":%d,"sha256":"%s"}\n' "$uuid" "$bytes" "$digest"
     ;;
   *)
-    echo "Usage: ctl.sh {status|ui-status|ui-nodes|airports-list|airport-add|airport-delete|airport-refresh|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
+    echo "Usage: ctl.sh {status|ui-status|ui-nodes|ui-select-node|airports-list|airport-add|airport-delete|airport-refresh|mode|api|start|force-start|resume-wifi|stop|toggle|reload|set|get-wifi-bypass|set-wifi-bypass|list-saved-wifi|switch-profile|get-profiles|write-profile|read-profile|delete-profile|test-config|get-packages|ui-set-whitelist|set-packages|logs|list-cmfa|read-cmfa}" >&2
     exit 2
     ;;
 esac

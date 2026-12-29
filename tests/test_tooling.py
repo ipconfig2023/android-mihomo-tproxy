@@ -484,7 +484,7 @@ class StaticSecurityAssertions(unittest.TestCase):
 
     def test_controller_ui_uses_only_safe_backend_commands(self):
         java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")
-        for command in ("ui-status", "ui-nodes", "airports-list", "airport-add", "airport-delete", "airport-refresh", "get-packages whitelist", "ui-set-whitelist", "mode "):
+        for command in ("ui-status", "ui-nodes", "ui-select-node", "airports-list", "airport-add", "airport-delete", "airport-refresh", "get-packages whitelist", "ui-set-whitelist", "mode "):
             self.assertIn(command, java)
         self.assertNotIn("get-api-secret", java)
         self.assertNotIn("/configs", java)
@@ -495,6 +495,10 @@ class StaticSecurityAssertions(unittest.TestCase):
         for command in ("ui-status)", "mode)", "ui-set-whitelist)"):
             self.assertIn(command, ctl)
         self.assertIn("ui-nodes)", ctl)
+        self.assertIn("ui-select-node)", ctl)
+        self.assertIn('mihomo_api_request PUT "/proxies/%F0%9F%94%B0%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9"', ctl)
+        self.assertIn('IFS= read -r _ui_node', ctl)
+        self.assertIn('mihomo_api_request DELETE /connections', ctl)
         for command in ("airports-list)", "airport-add)", "airport-delete)", "airport-refresh)"):
             self.assertIn(command, ctl)
         self.assertIn('. "$MODDIR/airports.sh"', ctl)
@@ -541,6 +545,10 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("card.title = textView(title, 14, TEXT, true)", java)
         self.assertIn("card.title.setGravity(Gravity.CENTER)", java)
         self.assertIn("new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)", java)
+        # All-nodes rows and the restore-auto action are interactive; target
+        # names travel over stdin and only the built-in main selector changes.
+        for selection_marker in ("performNodeSelect(n.name, false)", "performNodeSelect(snap.auto.group, true)", 'runRoot(CTL + "ui-select-node", target + "\\n")', '"恢复自动选择 ↻"', "点击任意节点即可切换当前主线路"):
+            self.assertIn(selection_marker, java)
 
     def test_airport_runtime_generator_supports_add_delete_and_keeps_original_fallback(self):
         gawk = shutil.which("gawk")

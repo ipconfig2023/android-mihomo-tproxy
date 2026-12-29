@@ -128,6 +128,7 @@ public class MainActivity extends Activity {
     private final Map<String, AirportCheck> airportChecks = new HashMap<>();
     private boolean airportsLoaded = false;
     private boolean airportBusy = false;
+    private boolean nodeSelecting = false;
     private boolean destroyed = false;
 
     private boolean busy = true;
@@ -730,6 +731,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void performNodeSelect(final String target, final boolean restoreAuto) {
+        if (nodeSelecting) return;
+        if (target == null || target.trim().isEmpty()) return;
+        nodeSelecting = true;
+        Toast.makeText(this, restoreAuto ? "正在恢复自动选择…" : "正在切换节点…", Toast.LENGTH_SHORT).show();
+        executor.execute(() -> {
+            RootResult r = runRoot(CTL + "ui-select-node", target + "\n");
+            JSONObject result = extractJson(r.output);
+            boolean ok = r.code == 0 && result != null && result.optBoolean("ok", false);
+            NodeSnapshot snap = parseNodeSnapshot(runRoot(CTL + "ui-nodes", null).output);
+            JSONObject status = extractJson(runRoot(CTL + "ui-status", null).output);
+            String error = result == null ? "节点切换失败" : result.optString("error", "节点切换失败");
+            main.post(() -> {
+                nodeSelecting = false;
+                if (destroyed) return;
+                if (snap != null) {
+                    nodeSnapshot = snap;
+                    renderNodeCard();
+                }
+                if (status != null) applyStatus(status);
+                if (ok) {
+                    Toast.makeText(this, restoreAuto ? "已恢复自动选择" : "已切换当前节点：" + target, Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
     private void showAllNodesDialog() {
         NodeSnapshot snap = nodeSnapshot;
         if (snap == null || snap.nodes == null) return;
@@ -753,10 +783,20 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(6);
         header.addView(sub, subLp);
-        TextView hint = textView("延迟为最近一次测速结果，每 60 秒自动刷新；点击「关闭」返回。", 10, MUTED, false);
+        TextView hint = textView("点击任意节点即可切换当前主线路；延迟为最近一次测速结果，每 60 秒自动刷新。", 10, MUTED, false);
         LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hintLp.topMargin = dp(4);
         header.addView(hint, hintLp);
+        if (snap.auto != null && snap.auto.group != null && !snap.auto.group.isEmpty()) {
+            TextView autoAction = textView("恢复自动选择 ↻", 12, ACCENT, true);
+            autoAction.setPadding(0, dp(8), dp(8), dp(4));
+            autoAction.setClickable(true);
+            autoAction.setOnClickListener(v -> {
+                dialog.dismiss();
+                performNodeSelect(snap.auto.group, true);
+            });
+            header.addView(autoAction);
+        }
         box.addView(header);
 
         List<NodeInfo> sorted = new ArrayList<>(snap.nodes);
@@ -780,7 +820,7 @@ public class MainActivity extends Activity {
         list.setVerticalScrollBarEnabled(false);
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));
         list.setBackgroundColor(Color.TRANSPARENT);
-        list.setAdapter(new NodeAdapter(sorted, snap));
+        list.setAdapter(new NodeAdapter(sorted, snap, dialog));
         box.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView close = textView("关闭", 14, ACCENT, true);
@@ -812,10 +852,12 @@ public class MainActivity extends Activity {
     private class NodeAdapter extends BaseAdapter {
         private final List<NodeInfo> items;
         private final NodeSnapshot snap;
+        private final Dialog dialog;
 
-        NodeAdapter(List<NodeInfo> items, NodeSnapshot snap) {
+        NodeAdapter(List<NodeInfo> items, NodeSnapshot snap, Dialog dialog) {
             this.items = items;
             this.snap = snap;
+            this.dialog = dialog;
         }
 
         @Override public int getCount() { return items.size(); }
@@ -833,6 +875,12 @@ public class MainActivity extends Activity {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(13), dp(9), dp(13), dp(9));
             row.setBackgroundColor(isMain ? ROW_SELECTED : (isAi ? AI_BG : Color.TRANSPARENT));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(v -> {
+                dialog.dismiss();
+                performNodeSelect(n.name, false);
+            });
 
             TextView flag = textView(flagFor(n.region), 23, TEXT, false);
             flag.setGravity(Gravity.CENTER);

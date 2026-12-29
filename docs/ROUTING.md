@@ -183,6 +183,12 @@ ovo_ai / mj_ai  provider 级 filter（同一个 URL，各自独立 path）
 - `runtime.awk` 仅接收 `-v secret_file=<路径>` 并从 mode 600 文件读取单行 32 hex Secret，不接受 Secret 值参数。`lib.sh` 的统一 `tproxy_temp_register/cleanup` + EXIT/HUP/INT/TERM trap 管理认证配置、API/nodes 响应、runtime 临时文件和 rollback 文件；成功/失败/信号/磁盘写入失败后均删除瞬态，Host 用 `/proc/<pid>/cmdline` 验证无 Secret 字节。
 - 控制器纯白底正蓝主题（v1.3.5 页头仅文字、不显示应用内图标）：主页面/弹窗/列表页面背景与卡片/输入框均为纯白 `#FFFFFF`、主色 `#1D4ED8`/`#2563EB`、主文字 `#12213A`、选中态 `#E8F1FF`、警告橙色、危险红色；状态栏/导航栏白底深色图标。
 
+### 控制器手动选择主节点（v2.5.0）
+
+- 控制器 `ui-select-node` 不带节点参数，节点名从 stdin 读取（限 256 字符，拒绝空值/换行），经 `json_escape` 构造 JSON body。
+- `ctl.sh` 获取操作锁并确认 mihomo 运行后，只向固定 UTF-8 编码路径 `/proxies/%F0%9F%94%B0%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9` 发送 `PUT {"name":"<节点>"}`；成功后再 `DELETE /connections`，让已有 TCP/UDP 会话重连到新出口。
+- 该 API 只接受主选择组中真实存在的节点或 `♻️ 自动选择` 组名；仅返回白名单状态 JSON，不泄漏原始 `/proxies` 响应或 Secret。Host 回归验证 stdin、固定路径、JSON body、恢复自动选择入口与旧连接清理。
+
 ### 手动刷新订阅
 
 ```sh

@@ -793,6 +793,18 @@ if ls "$DATA/run"/nodes-groups.*.json "$DATA/run"/nodes-providers.*.json "$DATA/
 assert_no_sensitive "ctl ui-nodes" "$nodes"
 pass "ui-nodes structured allowlist: route regions, latency, alive, all proxies; raw fields discarded"
 
+: > "$LOG"
+selected=$(printf '日本JP-HY2\n' | MOCK_CURL_CODE=204 /bin/sh "$MOD/ctl.sh" ui-select-node)
+printf '%s' "$selected" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True and d["selected"]=="日本JP-HY2"'
+grep -Fq -- "-X PUT" "$LOG" || fail "manual node selection did not PUT selector"
+grep -Fq "/proxies/%F0%9F%94%B0%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9" "$LOG" || fail "manual node selection used wrong selector path"
+grep -Fq '{"name":"日本JP-HY2"}' "$LOG" || fail "manual node selection body missing target"
+grep -Fq -- "-X DELETE" "$LOG" || fail "manual node selection did not close old connections"
+: > "$LOG"
+if printf '\n' | /bin/sh "$MOD/ctl.sh" ui-select-node >/dev/null 2>&1; then fail "empty node name accepted"; fi
+[ ! -s "$LOG" ] || fail "invalid node name invoked curl"
+pass "manual node selection sends target via stdin, changes only main selector and clears old connections"
+
 NEWLIST='com.android.chrome
 org.telegram.messenger
 com.openai.chatgpt
