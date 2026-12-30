@@ -1,4 +1,4 @@
-# TProxy runtime template: one HTTP provider per airport; native groups select/filter nodes.
+# TProxy runtime template: one HTTP provider per airport; provider prefixes make raw node names unique.
 mode: rule
 tproxy-port: 7893
 mixed-port: 7890
@@ -87,6 +87,8 @@ proxy-providers:
       url: https://www.gstatic.com/generate_204
       interval: 300
     exclude-filter: 剩余|到期|重置|海外用户|纯IPV6
+    override:
+      additional-prefix: '[ovo] '
   mj:
     type: http
     url: __SUBSCRIPTION_URL_2__
@@ -101,6 +103,8 @@ proxy-providers:
       url: https://www.gstatic.com/generate_204
       interval: 300
     exclude-filter: 剩余|到期|重置|海外用户|纯IPV6
+    override:
+      additional-prefix: '[mj] '
 proxy-groups:
 - name: 🔰 节点选择
   type: select
@@ -118,7 +122,7 @@ proxy-groups:
   interval: 300
   timeout: 5000
   max-failed-times: 3
-  lazy: false
+  lazy: true
   include-all-providers: true
   include-all-proxies: false
 - name: ⚡ 低延迟自动
@@ -135,8 +139,6 @@ proxy-groups:
   type: select
   proxies:
   - DIRECT
-  include-all-providers: true
-  include-all-proxies: false
 - name: 🚥 故障转移
   type: fallback
   url: https://www.gstatic.com/generate_204
@@ -161,7 +163,7 @@ proxy-groups:
   tolerance: 80
   timeout: 5000
   max-failed-times: 3
-  lazy: false
+  lazy: true
   include-all-providers: true
   include-all-proxies: false
   filter: (?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))
@@ -172,7 +174,7 @@ proxy-groups:
   interval: 300
   timeout: 5000
   max-failed-times: 3
-  lazy: false
+  lazy: true
   proxies:
   - 🧠 AI候选
   - ⚡ 低延迟自动
@@ -182,40 +184,30 @@ proxy-groups:
   - 🔰 节点选择
   - ♻️ 稳定回退
   - 🎯 全球直连
-  include-all-providers: true
-  include-all-proxies: false
 - name: 🎮 游戏平台
   type: select
   proxies:
   - DIRECT
   - 🔰 节点选择
   - ♻️ 稳定回退
-  include-all-providers: true
-  include-all-proxies: false
 - name: Ⓜ️ 微软服务
   type: select
   proxies:
   - DIRECT
   - 🔰 节点选择
   - ♻️ 稳定回退
-  include-all-providers: true
-  include-all-proxies: false
 - name: 🍎 苹果服务
   type: select
   proxies:
   - DIRECT
   - 🔰 节点选择
   - ♻️ 稳定回退
-  include-all-providers: true
-  include-all-proxies: false
 - name: 🐟 漏网之鱼
   type: select
   proxies:
   - 🔰 节点选择
   - ♻️ 稳定回退
   - 🎯 全球直连
-  include-all-providers: true
-  include-all-proxies: false
 rules:
 - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
 - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve

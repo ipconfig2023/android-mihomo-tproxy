@@ -907,9 +907,14 @@ public class MainActivity extends Activity {
             row.setClickable(true);
             row.setFocusable(true);
             row.setOnClickListener(v -> {
+                if (!n.alive || n.delay <= 0) {
+                    Toast.makeText(MainActivity.this, "该节点当前不可用或尚未测速，已禁止手动选择", Toast.LENGTH_SHORT).show();
+                    return;
+                }
                 dialog.dismiss();
                 performNodeSelect(n.name, false);
             });
+            if (!n.alive || n.delay <= 0) row.setAlpha(0.62f);
 
             TextView flag = textView(flagFor(n.region), 23, TEXT, false);
             flag.setGravity(Gravity.CENTER);
@@ -917,11 +922,12 @@ public class MainActivity extends Activity {
 
             LinearLayout textCol = new LinearLayout(MainActivity.this);
             textCol.setOrientation(LinearLayout.VERTICAL);
-            String qualifiedName = "[" + providerLabel(n.provider) + "] " + n.name;
+            String prefix = "[" + providerLabel(n.provider) + "] ";
+            String qualifiedName = n.name.startsWith(prefix) ? n.name : prefix + n.name;
             TextView name = textView(qualifiedName, 14, TEXT, true);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            String state = n.alive ? "当前可用" : "当前不可用";
+            String state = n.alive ? (n.delay > 0 ? "当前可用" : "当前可用 · 未测速") : (n.hasHistory ? "当前不可用 · 仅有历史测速" : "当前不可用");
             TextView meta = textView(n.region + " · " + typeLabel(n.type) + " · " + state, 11, MUTED, false);
             LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             metaLp.topMargin = dp(3);
@@ -1004,6 +1010,7 @@ public class MainActivity extends Activity {
                     n.region = o.optString("region", "其他");
                     n.delay = o.optInt("delay", -1);
                     n.alive = o.optBoolean("alive", false);
+                    n.hasHistory = o.optBoolean("hasHistory", n.delay >= 0);
                     if (!n.name.isEmpty()) s.nodes.add(n);
                 }
             }
@@ -1898,6 +1905,7 @@ public class MainActivity extends Activity {
         String region;
         int delay;
         boolean alive;
+        boolean hasHistory;
     }
 
     private static class NodeSnapshot {

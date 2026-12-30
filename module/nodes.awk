@@ -27,7 +27,7 @@ END {
     if (!is_node(typ)) continue
     delay = get_delay(obj)
     alive = get_bool(obj, "alive")
-    printf "%s{\"id\":\"%s\",\"provider\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"region\":\"%s\",\"delay\":%d,\"alive\":%s}", sep, jesc(prov ":" name), jesc(prov), jesc(name), jesc(typ), jesc(region_of(name)), delay, alive
+    printf "%s{\"id\":\"%s\",\"provider\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"region\":\"%s\",\"delay\":%d,\"alive\":%s,\"hasHistory\":%s}", sep, jesc(prov ":" name), jesc(prov), jesc(name), jesc(typ), jesc(region_of(name)), delay, alive, (delay >= 0 ? "true" : "false")
     sep = ","
   }
   print "]}"
@@ -184,7 +184,7 @@ function parse_provider_value(val, pkey,   saveS, saveP, saveN, key, c, start, o
         if (is_node(typ)) {
           cnt++
           delay = get_delay(obj)
-          if (get_bool(obj, "alive") == "true" || delay > 0) okcnt++
+          if (get_bool(obj, "alive") == "true") okcnt++
         }
         key = pkey SUBSEP name
         if (name != "" && is_node(typ) && !(key in NODE_ENTRY)) {

@@ -90,7 +90,7 @@ class RenderConfigTests(unittest.TestCase):
         self.assertNotIn("filter", auto, "filtering belongs to provider clones so unfiltered fallback is always present")
         self.assertEqual(auto["interval"], 300)
         self.assertEqual((auto["timeout"], auto["max-failed-times"]), (5000, 3))
-        self.assertIs(auto["lazy"], False)
+        self.assertIs(auto["lazy"], True)
         self.assertEqual(auto["url"], "https://www.gstatic.com/generate_204")
         fast = groups["⚡ 低延迟自动"]
         self.assertEqual(fast["type"], "url-test")
@@ -108,7 +108,7 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual((inner_ai["type"], inner_ai["include-all-providers"], inner_ai["empty-fallback"]), ("url-test", True, "REJECT"))
         self.assertIn("filter", inner_ai)
         self.assertEqual(ai["interval"], 300)
-        self.assertIs(ai["lazy"], False)
+        self.assertIs(ai["lazy"], True)
         self.assertEqual((ai["timeout"], ai["max-failed-times"]), (5000, 3))
         # Filters must be broad/generic, containing neither complete author
         # node names nor an airport-specific exact match.
@@ -178,10 +178,13 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         cfg = yaml.safe_load((self.out / "runtime.yaml").read_text(encoding="utf-8"))
         self.assertEqual(list(cfg["proxy-providers"]), ["ovo"])
+        expanded = {"🔰 节点选择", "⚡ 低延迟自动", "♻️ 稳定回退", "🚥 故障转移", "🎛 负载均衡", "🧠 AI候选"}
         for group in cfg["proxy-groups"]:
             self.assertTrue(all(not name.startswith("mj") for name in group.get("use", [])))
-            if group["name"] != "🤖 人工智能":
+            if group["name"] in expanded:
                 self.assertIs(group["include-all-providers"], True)
+        self.assertNotIn("include-all-providers", next(g for g in cfg["proxy-groups"] if g["name"] == "🎯 全球直连"))
+        self.assertEqual(cfg["proxy-providers"]["ovo"]["override"]["additional-prefix"], "[ovo] ")
         self.assertEqual(cfg["proxy-groups"][0]["proxies"][:2], ["⚡ 低延迟自动", "♻️ 稳定回退"])
 
     def test_placeholder_rejected(self):
@@ -603,6 +606,8 @@ class StaticSecurityAssertions(unittest.TestCase):
         # names travel over stdin and only the built-in main selector changes.
         for selection_marker in ("performNodeSelect(n.name, false)", "addStrategyAction(strategies, dialog, snap.fast", "addStrategyAction(strategies, dialog, snap.auto", "addStrategyAction(strategies, dialog, snap.failover", 'runRoot(CTL + "ui-select-node", target + "\\n")', "⚡ 低延迟自动 · 原生 url-test，80ms 容差", "♻️ 稳定回退 · 原生 fallback，按顺序故障回退", "🛡 故障转移 · 当前节点失效才切换", "🔒 手动锁定", "strategyLabel", "按顺序故障回退", "URL测速"):
             self.assertIn(selection_marker, java)
+        for guard_marker in ("if (!n.alive || n.delay <= 0)", "已禁止手动选择", "n.hasHistory", "当前不可用 · 仅有历史测速", "n.name.startsWith(prefix)"):
+            self.assertIn(guard_marker, java)
         # No custom composite scoring is exposed or used for routing.
         for forbidden_scoring in ("综合分", "中位", "P95", "丢包/失败", "failRate", "consecutiveFailures", "weightedScore", "uselightgbm", "prefer-asn"):
             self.assertNotIn(forbidden_scoring, java)
@@ -645,13 +650,19 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertEqual(cfg["find-process-mode"], "off")
         self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "air1"])
         groups = {g["name"]: g for g in cfg["proxy-groups"]}
+        expanded = {"🔰 节点选择", "⚡ 低延迟自动", "♻️ 稳定回退", "🚥 故障转移", "🎛 负载均衡", "🧠 AI候选"}
         for name, group in groups.items():
             self.assertNotIn("use", group)
-            if name == "🤖 人工智能":
-                self.assertEqual(group["proxies"], ["🧠 AI候选", "⚡ 低延迟自动"])
+            if name not in expanded:
+                self.assertNotIn("include-all-providers", group)
                 continue
             self.assertIs(group["include-all-providers"], True)
             self.assertIs(group["include-all-proxies"], False)
+        self.assertEqual(groups["🤖 人工智能"]["proxies"], ["🧠 AI候选", "⚡ 低延迟自动"])
+        self.assertEqual(cfg["proxy-providers"]["air1"]["override"]["additional-prefix"], "[新机场] ")
+        self.assertIs(groups["⚡ 低延迟自动"]["lazy"], False)
+        for name in ("♻️ 稳定回退", "🚥 故障转移", "🧠 AI候选", "🤖 人工智能"):
+            self.assertIs(groups[name]["lazy"], True)
         self.assertNotIn("filter", groups["♻️ 稳定回退"])
         self.assertNotIn("filter", groups["⚡ 低延迟自动"])
         self.assertEqual(groups["🧠 AI候选"]["empty-fallback"], "REJECT")
@@ -769,7 +780,7 @@ class StaticSecurityAssertions(unittest.TestCase):
         for forbidden in ("LEAK_PASSWORD", "LEAK_URI", "LEAK_UUID", "LEAK_SECRET", "LEAK_TOKEN", "LEAK_DUP", "SHOULD_NOT_OUTPUT", "password", "uuid", "secret", "token", "vless://"):
             self.assertNotIn(forbidden, out)
         self.assertEqual(set(data["main"]), {"group", "selected", "exit", "type", "region", "delay", "alive"})
-        self.assertEqual(set(rows["ovo:日本JP-HY2"]), {"id", "provider", "name", "type", "region", "delay", "alive"})
+        self.assertEqual(set(rows["ovo:日本JP-HY2"]), {"id", "provider", "name", "type", "region", "delay", "alive", "hasHistory"})
 
     def test_ui_nodes_handles_abnormal_names_empty_history_duplicates_missing_fields_and_large_pools(self):
         gawk = shutil.which("gawk")

@@ -10,7 +10,7 @@ FNR == 1 { FILE_COUNT++ }
 FILE_COUNT == 1 {
   n = split($0, f, "\t")
   if (n >= 3 && f[1] ~ /^[a-z][a-z0-9_]{0,23}$/ && f[3] ~ /^https:\/\//) {
-    ID_COUNT++; IDS[ID_COUNT] = f[1]; URLS[f[1]] = f[3]
+    ID_COUNT++; IDS[ID_COUNT] = f[1]; URLS[f[1]] = f[3]; DISPLAY_NAMES[f[1]] = f[2]
   }
   next
 }
@@ -45,6 +45,8 @@ function emit_provider(key, url, pathbase, health, filter) {
   print "    header:"
   print "      User-Agent:"
   print "      - \"clash.meta/1.19.35\""
+  print "    override:"
+  print "      additional-prefix: \"" esc("[" ((key in DISPLAY_NAMES) ? DISPLAY_NAMES[key] : key) "] ") "\""
   if (health) {
     print "    health-check:"
     print "      enable: true"
@@ -83,15 +85,13 @@ function emit_groups(   i) {
   print "  interval: 300"
   print "  timeout: 5000"
   print "  max-failed-times: 3"
-  print "  lazy: false"
+  print "  lazy: true"
   print "  include-all-providers: true"
   print "  include-all-proxies: false"
 
   print "- name: \"🎯 全球直连\""
   print "  type: select"
   print "  proxies: [DIRECT]"
-  print "  include-all-providers: true"
-  print "  include-all-proxies: false"
 
   print "- name: \"🚥 故障转移\""
   print "  type: fallback"
@@ -119,7 +119,7 @@ function emit_groups(   i) {
   print "  tolerance: 80"
   print "  timeout: 5000"
   print "  max-failed-times: 3"
-  print "  lazy: false"
+  print "  lazy: true"
   print "  include-all-providers: true"
   print "  include-all-proxies: false"
   print "  filter: \"" esc(AI_FILTER) "\""
@@ -131,38 +131,28 @@ function emit_groups(   i) {
   print "  interval: 300"
   print "  timeout: 5000"
   print "  max-failed-times: 3"
-  print "  lazy: false"
+  print "  lazy: true"
   print "  proxies: [\"🧠 AI候选\", \"⚡ 低延迟自动\"]"
 
   print "- name: \"📲 电报消息\""
   print "  type: select"
   print "  proxies: [\"🔰 节点选择\", \"♻️ 稳定回退\", \"🎯 全球直连\"]"
-  print "  include-all-providers: true"
-  print "  include-all-proxies: false"
 
   print "- name: \"🎮 游戏平台\""
   print "  type: select"
   print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
-  print "  include-all-providers: true"
-  print "  include-all-proxies: false"
 
   print "- name: \"Ⓜ️ 微软服务\""
   print "  type: select"
   print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
-  print "  include-all-providers: true"
-  print "  include-all-proxies: false"
 
   print "- name: \"🍎 苹果服务\""
   print "  type: select"
   print "  proxies: [DIRECT, \"🔰 节点选择\", \"♻️ 稳定回退\"]"
-  print "  include-all-providers: true"
-  print "  include-all-proxies: false"
 
   print "- name: \"🐟 漏网之鱼\""
   print "  type: select"
   print "  proxies: [\"🔰 节点选择\", \"♻️ 稳定回退\", \"🎯 全球直连\"]"
-  print "  include-all-providers: true"
-  print "  include-all-proxies: false"
 }
 
 BEGIN {
