@@ -917,10 +917,11 @@ public class MainActivity extends Activity {
 
             LinearLayout textCol = new LinearLayout(MainActivity.this);
             textCol.setOrientation(LinearLayout.VERTICAL);
-            TextView name = textView(n.name, 14, TEXT, true);
+            String qualifiedName = "[" + providerLabel(n.provider) + "] " + n.name;
+            TextView name = textView(qualifiedName, 14, TEXT, true);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            String state = (n.alive || n.delay > 0) ? "可用" : "不可用";
+            String state = n.alive ? "当前可用" : "当前不可用";
             TextView meta = textView(n.region + " · " + typeLabel(n.type) + " · " + state, 11, MUTED, false);
             LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             metaLp.topMargin = dp(3);
@@ -996,6 +997,8 @@ public class MainActivity extends Activity {
                     JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
                     NodeInfo n = new NodeInfo();
+                    n.id = o.optString("id", "");
+                    n.provider = o.optString("provider", "");
                     n.name = o.optString("name", "");
                     n.type = o.optString("type", "");
                     n.region = o.optString("region", "其他");
@@ -1053,6 +1056,13 @@ public class MainActivity extends Activity {
         if (snap == null || snap.providers == null) return null;
         for (ProviderStat p : snap.providers) if (p.id.equals(id)) return p;
         return null;
+    }
+
+    private String providerLabel(String id) {
+        for (AirportInfo a : airportList) {
+            if (a.id.equals(id)) return a.name;
+        }
+        return id;
     }
 
     private String airportStatusText(AirportInfo a, int[] colorOut) {
@@ -1881,6 +1891,8 @@ public class MainActivity extends Activity {
     }
 
     private static class NodeInfo {
+        String id;
+        String provider;
         String name;
         String type;
         String region;

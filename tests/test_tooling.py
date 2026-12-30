@@ -103,9 +103,11 @@ class RenderConfigTests(unittest.TestCase):
         self.assertIs(groups["🎛 负载均衡"]["lazy"], True)
         ai = groups["🤖 人工智能"]
         self.assertEqual(ai["type"], "fallback")
-        self.assertEqual((ai["include-all-providers"], ai["empty-fallback"]), (True, "REJECT"))
-        self.assertIn("filter", ai)
-        self.assertEqual(ai["interval"], 600)
+        self.assertEqual(ai["proxies"], ["🧠 AI候选", "⚡ 低延迟自动"])
+        inner_ai = groups["🧠 AI候选"]
+        self.assertEqual((inner_ai["type"], inner_ai["include-all-providers"], inner_ai["empty-fallback"]), ("url-test", True, "REJECT"))
+        self.assertIn("filter", inner_ai)
+        self.assertEqual(ai["interval"], 300)
         self.assertIs(ai["lazy"], False)
         self.assertEqual((ai["timeout"], ai["max-failed-times"]), (5000, 3))
         # Filters must be broad/generic, containing neither complete author
@@ -113,7 +115,7 @@ class RenderConfigTests(unittest.TestCase):
         providers = cfg["proxy-providers"]
         self.assertEqual(set(providers), {"ovo", "mj"})
         stable_patterns = []
-        ai_patterns = [ai["filter"]]
+        ai_patterns = [inner_ai["filter"]]
         for pattern in stable_patterns + ai_patterns:
             for personal_name in ("新加坡1X-Reality", "香港WAP-优化", "美国LA-优化-GPT", "英国-优化-GPT"):
                 self.assertNotIn(personal_name, pattern)
@@ -136,11 +138,14 @@ class RenderConfigTests(unittest.TestCase):
         providers = template["proxy-providers"]
         self.assertEqual(set(providers), {"ovo", "mj"})
         ai = groups["🤖 人工智能"]
-        ai_rx = re.compile(ai["filter"])
+        inner = groups["🧠 AI候选"]
+        ai_rx = re.compile(inner["filter"])
         self.assertEqual(ai["type"], "fallback")
-        self.assertIs(ai["include-all-providers"], True)
-        self.assertEqual(ai["empty-fallback"], "REJECT")
-        self.assertNotIn("use", ai)
+        self.assertEqual(ai["proxies"], ["🧠 AI候选", "⚡ 低延迟自动"])
+        self.assertEqual(inner["type"], "url-test")
+        self.assertIs(inner["include-all-providers"], True)
+        self.assertEqual(inner["empty-fallback"], "REJECT")
+        self.assertNotIn("use", inner)
         # Keyword filters are only a candidate pool and never proof of quality.
         self.assertEqual(groups["⚡ 低延迟自动"]["type"], "url-test")
         self.assertNotIn("filter", groups["⚡ 低延迟自动"])
@@ -175,7 +180,8 @@ class RenderConfigTests(unittest.TestCase):
         self.assertEqual(list(cfg["proxy-providers"]), ["ovo"])
         for group in cfg["proxy-groups"]:
             self.assertTrue(all(not name.startswith("mj") for name in group.get("use", [])))
-            self.assertIs(group["include-all-providers"], True)
+            if group["name"] != "🤖 人工智能":
+                self.assertIs(group["include-all-providers"], True)
         self.assertEqual(cfg["proxy-groups"][0]["proxies"][:2], ["⚡ 低延迟自动", "♻️ 稳定回退"])
 
     def test_placeholder_rejected(self):
@@ -639,14 +645,17 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertEqual(cfg["find-process-mode"], "off")
         self.assertEqual(list(cfg["proxy-providers"]), ["ovo", "mj", "air1"])
         groups = {g["name"]: g for g in cfg["proxy-groups"]}
-        for group in groups.values():
+        for name, group in groups.items():
             self.assertNotIn("use", group)
+            if name == "🤖 人工智能":
+                self.assertEqual(group["proxies"], ["🧠 AI候选", "⚡ 低延迟自动"])
+                continue
             self.assertIs(group["include-all-providers"], True)
             self.assertIs(group["include-all-proxies"], False)
         self.assertNotIn("filter", groups["♻️ 稳定回退"])
         self.assertNotIn("filter", groups["⚡ 低延迟自动"])
-        self.assertEqual(groups["🤖 人工智能"]["empty-fallback"], "REJECT")
-        self.assertIn("filter", groups["🤖 人工智能"])
+        self.assertEqual(groups["🧠 AI候选"]["empty-fallback"], "REJECT")
+        self.assertIn("filter", groups["🧠 AI候选"])
         self.assertEqual(groups["🔰 节点选择"]["proxies"][:2], ["⚡ 低延迟自动", "♻️ 稳定回退"])
         fast = groups["⚡ 低延迟自动"]
         self.assertEqual(fast["type"], "url-test")
@@ -673,7 +682,8 @@ class StaticSecurityAssertions(unittest.TestCase):
         groups2 = {g["name"]: g for g in cfg2["proxy-groups"]}
         self.assertEqual(list(cfg2["proxy-providers"]), ["ovo"])
         self.assertEqual(groups2["⚡ 低延迟自动"]["include-all-providers"], True)
-        self.assertEqual(groups2["🤖 人工智能"]["empty-fallback"], "REJECT")
+        self.assertEqual(groups2["🤖 人工智能"]["proxies"], ["🧠 AI候选", "⚡ 低延迟自动"])
+        self.assertEqual(groups2["🧠 AI候选"]["empty-fallback"], "REJECT")
         for name in ("ovo_stable", "ovo_ai"):
             self.assertNotIn(name, cfg2["proxy-providers"])
         airports = self.read("module/airports.sh")
@@ -748,17 +758,18 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertEqual((data["main"]["region"], data["main"]["delay"], data["main"]["alive"]), ("日本", 73, True))
         self.assertEqual(data["auto"]["exit"], "日本JP-HY2")
         self.assertEqual((data["ai"]["exit"], data["ai"]["region"], data["ai"]["delay"], data["ai"]["alive"]), ("US洛杉矶2X-Reality电信用", "美国", 0, False))
-        rows = {n["name"]: n for n in data["nodes"]}
-        self.assertEqual(len(rows), 5)
-        self.assertEqual(rows["香港-优化"]["region"], "香港")
-        self.assertEqual(rows["新加坡-优化-GPT"]["region"], "新加坡")
-        self.assertEqual(rows["UnknownRegion"]["region"], "其他")
-        self.assertEqual(rows["日本JP-HY2"]["delay"], 73, "duplicate clone node must not overwrite canonical history")
-        self.assertNotIn("SHOULD_NOT_OUTPUT", rows)
+        rows = {n["id"]: n for n in data["nodes"]}
+        self.assertEqual(len(rows), 6, "same name from two providers must remain two identities")
+        self.assertEqual(rows["ovo:日本JP-HY2"]["delay"], 73)
+        self.assertEqual(rows["ovo_stable:日本JP-HY2"]["delay"], 999)
+        self.assertEqual(rows["ovo:香港-优化"]["region"], "香港")
+        self.assertEqual(rows["ovo:新加坡-优化-GPT"]["region"], "新加坡")
+        self.assertEqual(rows["ovo:UnknownRegion"]["region"], "其他")
+        self.assertFalse(any("SHOULD_NOT_OUTPUT" in k for k in rows))
         for forbidden in ("LEAK_PASSWORD", "LEAK_URI", "LEAK_UUID", "LEAK_SECRET", "LEAK_TOKEN", "LEAK_DUP", "SHOULD_NOT_OUTPUT", "password", "uuid", "secret", "token", "vless://"):
             self.assertNotIn(forbidden, out)
         self.assertEqual(set(data["main"]), {"group", "selected", "exit", "type", "region", "delay", "alive"})
-        self.assertEqual(set(rows["日本JP-HY2"]), {"name", "type", "region", "delay", "alive"})
+        self.assertEqual(set(rows["ovo:日本JP-HY2"]), {"id", "provider", "name", "type", "region", "delay", "alive"})
 
     def test_ui_nodes_handles_abnormal_names_empty_history_duplicates_missing_fields_and_large_pools(self):
         gawk = shutil.which("gawk")
@@ -804,13 +815,14 @@ class StaticSecurityAssertions(unittest.TestCase):
         # escaped as \\n/\\t/\\b/\\f/\\u00xx so every consumer can parse it.
         self.assertFalse(any(b < 0x20 or b == 0x7F for b in out.rstrip(b"\n")))
         data = json.loads(out.decode("utf-8"))
-        rows = {n["name"]: n for n in data["nodes"]}
-        self.assertEqual(set(rows), {weird, "dup", "empty-history-alive", "empty-history-dead"})
+        rows = {n["id"]: n for n in data["nodes"]}
+        self.assertEqual(set(rows), {"ovo:" + weird, "ovo:dup", "ovo:empty-history-alive", "ovo:empty-history-dead", "mj:dup"})
         parsed_weird = next(n for n in data["nodes"] if "edge\"quote" in n["name"])
         self.assertTrue(parsed_weird["name"].startswith('edge"quote\\slash\nline\ttab\bback\fform'))
         self.assertTrue(parsed_weird["name"].endswith("controlz"))
         self.assertEqual((parsed_weird["delay"], parsed_weird["alive"]), (-1, True))
-        self.assertEqual(rows["dup"]["delay"], 12, "first provider node must win deduplication")
+        self.assertEqual(rows["ovo:dup"]["delay"], 12)
+        self.assertEqual(rows["mj:dup"]["delay"], 888)
         self.assertEqual(data["main"]["exit"], "dup")
         self.assertEqual(data["auto"]["exit"], "empty-history-alive")
         self.assertEqual((data["auto"]["delay"], data["auto"]["alive"]), (-1, True))

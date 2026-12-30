@@ -154,10 +154,11 @@ proxy-groups:
   strategy: consistent-hashing
   include-all-providers: true
   include-all-proxies: false
-- name: 🤖 人工智能
-  type: fallback
+- name: 🧠 AI候选
+  type: url-test
   url: https://www.google.com/generate_204
-  interval: 600
+  interval: 300
+  tolerance: 80
   timeout: 5000
   max-failed-times: 3
   lazy: false
@@ -165,6 +166,16 @@ proxy-groups:
   include-all-proxies: false
   filter: (?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))
   empty-fallback: REJECT
+- name: 🤖 人工智能
+  type: fallback
+  url: https://www.google.com/generate_204
+  interval: 300
+  timeout: 5000
+  max-failed-times: 3
+  lazy: false
+  proxies:
+  - 🧠 AI候选
+  - ⚡ 低延迟自动
 - name: 📲 电报消息
   type: select
   proxies:

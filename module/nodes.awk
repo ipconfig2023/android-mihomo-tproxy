@@ -23,12 +23,11 @@ END {
   printf "],\"nodes\":["
   sep = ""
   for (i = 1; i <= NODE_COUNT; i++) {
-    name = NODE_NAMES[i]; obj = NODE_ENTRY[name]; typ = get_str(obj, "type")
+    key = NODE_NAMES[i]; obj = NODE_ENTRY[key]; name = NODE_RAW_NAME[key]; prov = NODE_PROVIDER_ID[key]; typ = get_str(obj, "type")
     if (!is_node(typ)) continue
     delay = get_delay(obj)
     alive = get_bool(obj, "alive")
-    if (delay > 0) alive = "true"
-    printf "%s{\"name\":\"%s\",\"type\":\"%s\",\"region\":\"%s\",\"delay\":%d,\"alive\":%s}", sep, jesc(name), jesc(typ), jesc(region_of(name)), delay, alive
+    printf "%s{\"id\":\"%s\",\"provider\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"region\":\"%s\",\"delay\":%d,\"alive\":%s}", sep, jesc(prov ":" name), jesc(prov), jesc(name), jesc(typ), jesc(region_of(name)), delay, alive
     sep = ","
   }
   print "]}"
@@ -187,8 +186,11 @@ function parse_provider_value(val, pkey,   saveS, saveP, saveN, key, c, start, o
           delay = get_delay(obj)
           if (get_bool(obj, "alive") == "true" || delay > 0) okcnt++
         }
-        if (name != "" && is_node(typ) && !(name in NODE_ENTRY)) {
-          NODE_COUNT++; NODE_NAMES[NODE_COUNT] = name; NODE_ENTRY[name] = obj
+        key = pkey SUBSEP name
+        if (name != "" && is_node(typ) && !(key in NODE_ENTRY)) {
+          NODE_COUNT++; NODE_NAMES[NODE_COUNT] = key; NODE_ENTRY[key] = obj
+          NODE_RAW_NAME[key] = name; NODE_PROVIDER_ID[key] = pkey
+          if (!(name in NODE_BY_NAME)) NODE_BY_NAME[name] = key
         }
         skip_ws(); c = substr(S, P, 1)
         if (c == ",") { P++; continue }
@@ -285,12 +287,11 @@ function resolve(name, depth,   obj, typ, now) {
 function route_json(group,   selected, ex, obj, typ, reg, delay, alive) {
   if (group in ENTRY) selected = get_str(ENTRY[group], "now")
   else selected = ""
-  ex = resolve(group, 0); obj = NODE_ENTRY[ex]
+  ex = resolve(group, 0); obj = (ex in NODE_BY_NAME) ? NODE_ENTRY[NODE_BY_NAME[ex]] : ""
   typ = (obj == "") ? "" : get_str(obj, "type")
   reg = region_of(ex)
   delay = (obj == "") ? -1 : get_delay(obj)
   alive = (obj == "") ? ((ex == "DIRECT" || ex == "REJECT") ? "true" : "false") : get_bool(obj, "alive")
-  if (delay > 0) alive = "true"
   return "{\"group\":\"" jesc(group) "\",\"selected\":\"" jesc(selected) "\",\"exit\":\"" jesc(ex) "\",\"type\":\"" jesc(typ) "\",\"region\":\"" jesc(reg) "\",\"delay\":" delay ",\"alive\":" alive "}"
 }
 

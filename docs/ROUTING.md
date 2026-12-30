@@ -248,3 +248,11 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 | `/data/adb/tproxy_meta/state.conf` | 模式开关 | 低 |
 | `/data/adb/tproxy_meta/run/mihomo.log` | 日志，可能含目标域名 | 中 |
 | `/data/adb/tproxy_meta/private_dns_mode.orig` / `private_dns_specifier.orig` / `private_dns.backup` | Private DNS 原值与保管标记；恢复成功后删除 | 中，600 |
+
+
+## v2.6.1 修正
+
+- AI 空池安全：内层 `🧠 AI候选`（url-test + filter + empty-fallback: REJECT）只选择符合地区关键词的候选；外层 `🤖 人工智能`（fallback）优先使用内层，失败时回退 `⚡ 低延迟自动`，不再直接拒绝 AI 连接。
+- 同身份：节点主键为 Provider ID + 节点名；输出 `id`、`provider`，同名节点分别显示 `[机场名] 节点名`，不再静默丢弃后续机场同名节点。真实 Mihomo 对同名 Provider 节点选择是否可区分仍需真机 API 验证。
+- 可用性：删除用历史 delay 覆盖 alive 的逻辑，`alive` 与最近 delay 分别显示。
+- 所有自动选择均为原生机制；未做真机 url-test 失效切换/tolerance 动态测试，构建仍为预发布。
