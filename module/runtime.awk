@@ -46,7 +46,10 @@ function emit_provider(key, url, pathbase, health, filter) {
   print "      User-Agent:"
   print "      - \"clash.meta/1.19.35\""
   print "    override:"
-  print "      additional-prefix: \"" esc("[" ((key in DISPLAY_NAMES) ? DISPLAY_NAMES[key] : key) "] ") "\""
+  # The provider ID is part of the real node name. Display names are only
+  # labels and may be duplicated, while IDs are registry-unique, so every
+  # upstream node is addressable without a bare-name lookup in the UI parser.
+  print "      additional-prefix: \"" esc("[" key "|" ((key in DISPLAY_NAMES) ? DISPLAY_NAMES[key] : key) "] ") "\""
   if (health) {
     print "    health-check:"
     print "      enable: true"
@@ -165,6 +168,5 @@ BEGIN {
   if (extra_rc > 0) exit 22
   if (line !~ /^[0-9A-Fa-f]{32}$/) exit 23
   SECRET = line
-  STABLE_FILTER = "(?i)(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)"
   AI_FILTER = "(?i)((新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN).*(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard)|(优化|GPT|Reality|专线|Vless|Vmess|Trojan|Shadowsocks|WireGuard).*(新加坡|狮城|日本|东京|大阪|台湾|台北|美国|洛杉矶|圣何塞|纽约|西雅图|英国|伦敦|德国|法兰克福|荷兰|阿姆斯特丹|加拿大|多伦多|温哥华|法国|巴黎|韩国|首尔|澳洲|澳大利亚|悉尼|新西兰|印度|印尼|马来西亚|泰国|越南|SG|JP|TW|US|UK|GB|DE|NL|CA|FR|KR|AU|NZ|IN|ID|MY|TH|VN))"
 }

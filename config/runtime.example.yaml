@@ -88,7 +88,7 @@ proxy-providers:
       interval: 300
     exclude-filter: 剩余|到期|重置|海外用户|纯IPV6
     override:
-      additional-prefix: '[ovo] '
+      additional-prefix: '[ovo|ovo] '
   mj:
     type: http
     url: __SUBSCRIPTION_URL_2__
@@ -104,7 +104,7 @@ proxy-providers:
       interval: 300
     exclude-filter: 剩余|到期|重置|海外用户|纯IPV6
     override:
-      additional-prefix: '[mj] '
+      additional-prefix: '[mj|mj] '
 proxy-groups:
 - name: 🔰 节点选择
   type: select

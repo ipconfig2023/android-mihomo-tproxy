@@ -777,14 +777,14 @@ ui=$(/bin/sh "$MOD/ctl.sh" ui-status)
 assert_no_sensitive "ctl ui-status" "$ui"
 printf '%s' "$ui" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["mode"]=="whitelist" and d["enabled"] is True and d["runtimeState"]=="active" and d["mihomoRunning"] is True and d["rulesIntact"] is True and d["whitelistCount"]==3; assert "secret" not in d'
 
-GROUPS_FIXTURE='{"proxies":{"DIRECT":{"alive":true,"history":[],"type":"Direct"},"🔰 节点选择":{"all":["♻️ 稳定回退"],"now":"♻️ 稳定回退","type":"Selector"},"♻️ 稳定回退":{"all":["日本JP-HY2","US洛杉矶2X-Reality电信用"],"now":"日本JP-HY2","type":"Fallback"},"🤖 人工智能":{"now":"US洛杉矶2X-Reality电信用","type":"Fallback"}}}'
-PROVIDERS_FIXTURE='{"providers":{"default":{"vehicleType":"Compatible","proxies":[{"name":"SHOULD_NOT_OUTPUT","type":"Vless","alive":true}]},"ovo":{"name":"ovo","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":100,"time":"x"},{"delay":73,"time":"x"}],"name":"日本JP-HY2","type":"Hysteria2","password":"LEAK_PASSWORD","url":"vless://LEAK_URI"},{"alive":false,"history":[{"delay":0,"time":"x"}],"name":"US洛杉矶2X-Reality电信用","type":"Vless","uuid":"LEAK_UUID","secret":"LEAK_SECRET"},{"alive":true,"history":[{"delay":180,"time":"x"}],"name":"香港-优化","type":"Vmess","token":"LEAK_TOKEN"},{"alive":true,"history":[],"name":"新加坡-优化-GPT","type":"Vmess"},{"alive":false,"history":[],"name":"UnknownRegion","type":"Trojan"}]},"ovo_stable":{"name":"ovo_stable","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":999,"time":"x"}],"name":"日本JP-HY2","type":"Hysteria2","uuid":"LEAK_DUP"}]}}}'
+GROUPS_FIXTURE='{"proxies":{"DIRECT":{"alive":true,"history":[],"type":"Direct"},"🔰 节点选择":{"all":["♻️ 稳定回退"],"now":"♻️ 稳定回退","type":"Selector"},"♻️ 稳定回退":{"all":["[ovo|OVO 机场] 日本JP-HY2","[ovo|OVO 机场] US洛杉矶2X-Reality电信用"],"now":"[ovo|OVO 机场] 日本JP-HY2","type":"Fallback"},"🤖 人工智能":{"now":"[ovo|OVO 机场] US洛杉矶2X-Reality电信用","type":"Fallback"}}}'
+PROVIDERS_FIXTURE='{"providers":{"default":{"vehicleType":"Compatible","proxies":[{"name":"SHOULD_NOT_OUTPUT","type":"Vless","alive":true}]},"ovo":{"name":"ovo","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":100,"time":"x"},{"delay":73,"time":"x"}],"name":"[ovo|OVO 机场] 日本JP-HY2","type":"Hysteria2","password":"LEAK_PASSWORD","url":"vless://LEAK_URI"},{"alive":false,"history":[{"delay":0,"time":"x"}],"name":"[ovo|OVO 机场] US洛杉矶2X-Reality电信用","type":"Vless","uuid":"LEAK_UUID","secret":"LEAK_SECRET"},{"alive":true,"history":[{"delay":180,"time":"x"}],"name":"[ovo|OVO 机场] 香港-优化","type":"Vmess","token":"LEAK_TOKEN"},{"alive":true,"history":[],"name":"[ovo|OVO 机场] 新加坡-优化-GPT","type":"Vmess"},{"alive":false,"history":[],"name":"[ovo|OVO 机场] UnknownRegion","type":"Trojan"}]},"air2":{"name":"air2","vehicleType":"HTTP","proxies":[{"alive":true,"history":[{"delay":999,"time":"x"}],"name":"[air2|同名机场] 日本JP-HY2","type":"Hysteria2","uuid":"LEAK_DUP"}]}}}'
 printf '%s' "$GROUPS_FIXTURE" > "$ROOT/groups.json"
 printf '%s' "$PROVIDERS_FIXTURE" > "$ROOT/providers.json"
 : > "$LOG"
 nodes=$(MOCK_CURL_CODE=200 MOCK_GROUPS_FILE="$ROOT/groups.json" MOCK_PROVIDERS_FILE="$ROOT/providers.json" /bin/sh "$MOD/ctl.sh" ui-nodes) || fail "ctl ui-nodes failed"
 printf '%s' "$nodes" > "$ROOT/ui-nodes.json"
-printf '%s' "$nodes" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["main"]["exit"]=="日本JP-HY2" and d["main"]["region"]=="日本" and d["main"]["delay"]==73 and d["main"]["alive"] is True; assert d["auto"]["exit"]=="日本JP-HY2"; assert d["ai"]["exit"]=="US洛杉矶2X-Reality电信用" and d["ai"]["region"]=="美国" and d["ai"]["delay"]==0 and d["ai"]["alive"] is False; rows={n["name"]:(n["region"],n["delay"],n["alive"],n["type"]) for n in d["nodes"]}; assert len(rows)==5 and rows["日本JP-HY2"][1]==73 and rows["香港-优化"][0]=="香港" and rows["新加坡-优化-GPT"][0]=="新加坡" and rows["UnknownRegion"][0]=="其他"; assert "SHOULD_NOT_OUTPUT" not in rows' || fail "ui-nodes allowlisted projection assertions"
+printf '%s' "$nodes" | python3 -c 'import json,sys; d=json.load(sys.stdin); p="[ovo|OVO 机场] "; assert d["main"]["exit"]==p+"日本JP-HY2" and d["main"]["exitId"]=="ovo:"+p+"日本JP-HY2" and d["main"]["region"]=="日本" and d["main"]["delay"]==73 and d["main"]["alive"] is True; assert d["auto"]["exit"]==p+"日本JP-HY2" and d["auto"]["exitId"]=="ovo:"+p+"日本JP-HY2"; assert d["ai"]["exit"]==p+"US洛杉矶2X-Reality电信用" and d["ai"]["region"]=="美国" and d["ai"]["delay"]==0 and d["ai"]["alive"] is False; rows={n["name"]:(n["region"],n["delay"],n["alive"],n["type"]) for n in d["nodes"]}; assert len(rows)==6 and rows[p+"日本JP-HY2"][1]==73 and rows["[air2|同名机场] 日本JP-HY2"][1]==999 and rows[p+"香港-优化"][0]=="香港" and rows[p+"新加坡-优化-GPT"][0]=="新加坡" and rows[p+"UnknownRegion"][0]=="其他"; assert "SHOULD_NOT_OUTPUT" not in rows' || fail "ui-nodes allowlisted projection assertions"
 for leak in LEAK_PASSWORD LEAK_URI LEAK_UUID LEAK_SECRET LEAK_TOKEN LEAK_DUP SHOULD_NOT_OUTPUT password uuid secret token vless://; do
   case "$nodes" in *"$leak"*) fail "ui-nodes leaked forbidden raw field";; esac
 done
@@ -794,11 +794,11 @@ assert_no_sensitive "ctl ui-nodes" "$nodes"
 pass "ui-nodes structured allowlist: route regions, latency, alive, all proxies; raw fields discarded"
 
 : > "$LOG"
-selected=$(printf '日本JP-HY2\n' | MOCK_CURL_CODE=204 /bin/sh "$MOD/ctl.sh" ui-select-node)
-printf '%s' "$selected" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True and d["selected"]=="日本JP-HY2"'
+selected=$(printf '[ovo|OVO 机场] 日本JP-HY2\n' | MOCK_CURL_CODE=204 /bin/sh "$MOD/ctl.sh" ui-select-node)
+printf '%s' "$selected" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] is True and d["selected"]=="[ovo|OVO 机场] 日本JP-HY2"'
 grep -Fq -- "-X PUT" "$LOG" || fail "manual node selection did not PUT selector"
 grep -Fq "/proxies/%F0%9F%94%B0%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9" "$LOG" || fail "manual node selection used wrong selector path"
-grep -Fq '{"name":"日本JP-HY2"}' "$LOG" || fail "manual node selection body missing target"
+grep -Fq '{"name":"[ovo|OVO 机场] 日本JP-HY2"}' "$LOG" || fail "manual node selection body missing target"
 grep -Fq -- "-X DELETE" "$LOG" || fail "manual node selection did not close old connections"
 : > "$LOG"
 if printf '\n' | /bin/sh "$MOD/ctl.sh" ui-select-node >/dev/null 2>&1; then fail "empty node name accepted"; fi

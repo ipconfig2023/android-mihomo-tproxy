@@ -829,18 +829,18 @@ public class MainActivity extends Activity {
         box.addView(header);
 
         List<NodeInfo> sorted = new ArrayList<>(snap.nodes);
-        String mainExit = snap.main == null ? "" : snap.main.exit;
-        String aiExit = snap.ai == null ? "" : snap.ai.exit;
+        String mainExitId = snap.main == null ? "" : snap.main.exitId;
+        String aiExitId = snap.ai == null ? "" : snap.ai.exitId;
         Collections.sort(sorted, (a, b) -> {
-            int ra = nodeRank(a, mainExit, aiExit);
-            int rb = nodeRank(b, mainExit, aiExit);
+            int ra = nodeRank(a, mainExitId, aiExitId);
+            int rb = nodeRank(b, mainExitId, aiExitId);
             if (ra != rb) return Integer.compare(ra, rb);
             boolean da = a.delay > 0;
             boolean db = b.delay > 0;
             if (da != db) return da ? -1 : 1;
             if (da && a.delay != b.delay) return Integer.compare(a.delay, b.delay);
             int rc = a.region.compareTo(b.region);
-            return rc != 0 ? rc : a.name.compareTo(b.name);
+            return rc != 0 ? rc : a.id.compareTo(b.id);
         });
 
         ListView list = new ListView(this);
@@ -870,9 +870,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static int nodeRank(NodeInfo n, String mainExit, String aiExit) {
-        boolean main = n.name.equals(mainExit);
-        boolean ai = n.name.equals(aiExit);
+    private static int nodeRank(NodeInfo n, String mainExitId, String aiExitId) {
+        boolean main = !mainExitId.isEmpty() && n.id.equals(mainExitId);
+        boolean ai = !aiExitId.isEmpty() && n.id.equals(aiExitId);
         if (main) return ai ? 0 : 1;
         if (ai) return 2;
         return n.delay > 0 ? 3 : 4;
@@ -896,8 +896,8 @@ public class MainActivity extends Activity {
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             NodeInfo n = items.get(position);
-            boolean isMain = snap.main != null && n.name.equals(snap.main.exit);
-            boolean isAi = snap.ai != null && n.name.equals(snap.ai.exit);
+            boolean isMain = snap.main != null && !snap.main.exitId.isEmpty() && n.id.equals(snap.main.exitId);
+            boolean isAi = snap.ai != null && !snap.ai.exitId.isEmpty() && n.id.equals(snap.ai.exitId);
 
             LinearLayout row = new LinearLayout(MainActivity.this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -922,9 +922,9 @@ public class MainActivity extends Activity {
 
             LinearLayout textCol = new LinearLayout(MainActivity.this);
             textCol.setOrientation(LinearLayout.VERTICAL);
-            String prefix = "[" + providerLabel(n.provider) + "] ";
-            String qualifiedName = n.name.startsWith(prefix) ? n.name : prefix + n.name;
-            TextView name = textView(qualifiedName, 14, TEXT, true);
+            // n.name is Mihomo's real node name and already carries the
+            // "[provider_id|display_name] " prefix emitted by runtime.awk.
+            TextView name = textView(n.name, 14, TEXT, true);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             String state = n.alive ? (n.delay > 0 ? "当前可用" : "当前可用 · 未测速") : (n.hasHistory ? "当前不可用 · 仅有历史测速" : "当前不可用");
@@ -965,6 +965,7 @@ public class MainActivity extends Activity {
         r.group = o.optString("group", "");
         r.selected = o.optString("selected", "");
         r.exit = o.optString("exit", "");
+        r.exitId = o.optString("exitId", "");
         r.type = o.optString("type", "");
         r.region = o.optString("region", "其他");
         r.delay = o.optInt("delay", -1);
@@ -1063,13 +1064,6 @@ public class MainActivity extends Activity {
         if (snap == null || snap.providers == null) return null;
         for (ProviderStat p : snap.providers) if (p.id.equals(id)) return p;
         return null;
-    }
-
-    private String providerLabel(String id) {
-        for (AirportInfo a : airportList) {
-            if (a.id.equals(id)) return a.name;
-        }
-        return id;
     }
 
     private String airportStatusText(AirportInfo a, int[] colorOut) {
@@ -1328,18 +1322,18 @@ public class MainActivity extends Activity {
     }
 
     private AirportCheck airportCheckFromResponse(JSONObject j) {
-        if (j == null) return new AirportCheck("fail", "全部失败 · 原始✗ 稳定✗ AI✗");
-        JSONObject original = j.optJSONObject("original");
-        JSONObject stable = j.optJSONObject("stable");
-        JSONObject ai = j.optJSONObject("ai");
-        boolean origOk = original != null && original.optBoolean("ok", false);
-        boolean stableOk = stable != null && stable.optBoolean("ok", false);
-        boolean aiOk = ai != null && ai.optBoolean("ok", false);
-        int successes = (origOk ? 1 : 0) + (stableOk ? 1 : 0) + (aiOk ? 1 : 0);
-        String marks = "原始" + (origOk ? "✓" : "✗") + " 稳定" + (stableOk ? "✓" : "✗") + " AI" + (aiOk ? "✓" : "✗");
-        if (successes == 3) return new AirportCheck("ok", "全部成功 · " + marks);
-        if (successes > 0) return new AirportCheck(origOk ? "warn" : "fail", "部分成功 · " + marks);
-        return new AirportCheck("fail", "全部失败 · " + marks);
+        if (j == null) return new AirportCheck("fail", "全部失败 · 未返回 Provider 刷新结果");
+        // One airport owns one provider. Keep the counters generic so a
+        // backend reporting more refresh units still shows partial status.
+        boolean ok = j.optBoolean("ok", false);
+        boolean full = j.optBoolean("full", false);
+        int total = Math.max(0, j.optInt("total", 0));
+        int refreshed = Math.max(0, j.optInt("refreshed", 0));
+        String marks = "已刷新 " + refreshed + "/" + total + " 个 Provider";
+        if (ok && full && total > 0 && refreshed == total) return new AirportCheck("ok", "全部成功 · " + marks);
+        if (refreshed > 0) return new AirportCheck("warn", "部分成功 · " + marks);
+        String error = j.optString("error", "");
+        return new AirportCheck("fail", "全部失败 · " + marks + (error.isEmpty() ? "" : " · " + error));
     }
 
     private void performAirportRefresh(final String id) {
@@ -1891,6 +1885,7 @@ public class MainActivity extends Activity {
         String group;
         String selected;
         String exit;
+        String exitId;
         String type;
         String region;
         int delay;

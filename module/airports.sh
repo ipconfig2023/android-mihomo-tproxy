@@ -205,54 +205,34 @@ airport_delete() {
     return 1
   fi
   _wdir="$PROFILES_DIR/${ACTIVE_PROFILE:-main}/workdir"
-  rm -f "$_wdir/${_del}_provider.yaml" "$_wdir/${_del}_stable_provider.yaml" "$_wdir/${_del}_ai_provider.yaml"
+  rm -f "$_wdir/${_del}_provider.yaml"
   printf '{"ok":true,"id":"%s","count":%d}\n' "$_del" "$(airport_count)"
 }
 
 # Refresh/check one airport through mihomo's authenticated provider API.
-# Original provider success means the subscription is usable; clones are also
-# refreshed so stable/AI pools update immediately. No URL/secret is output.
+# Each airport owns exactly one HTTP provider; all groups include it directly,
+# so refreshing that provider updates every pool at once. No URL/secret is output.
 airport_refresh() {
   _rid="$1"
   valid_airport_id "$_rid" && airport_exists "$_rid" || { airport_error_json "机场不存在"; return 1; }
   if ! is_mihomo_running; then airport_error_json "代理内核未运行，请先启动代理"; return 1; fi
-  _ok_orig=0; _ok_stable=0; _ok_ai=0; _done=0
-  _attempts_orig=0; _attempts_stable=0; _attempts_ai=0
-  for _kind in original stable ai; do
-    case "$_kind" in
-      original) _suffix="" ;;
-      stable) _suffix="_stable" ;;
-      ai) _suffix="_ai" ;;
-    esac
-    _provider="${_rid}${_suffix}"
-    _attempt=0; _provider_ok=0
-    while [ "$_attempt" -lt 3 ]; do
-      _attempt=$((_attempt + 1))
-      if API_TIMEOUT=20 mihomo_api_request PUT "/providers/proxies/$_provider"; then
-        _provider_ok=1
-        break
-      fi
-      [ "$_attempt" -lt 3 ] && sleep 1
-    done
-    case "$_kind" in
-      original) _attempts_orig=$_attempt; _ok_orig=$_provider_ok ;;
-      stable) _attempts_stable=$_attempt; _ok_stable=$_provider_ok ;;
-      ai) _attempts_ai=$_attempt; _ok_ai=$_provider_ok ;;
-    esac
-    if [ "$_provider_ok" = 1 ]; then
-      _done=$((_done + 1))
+  _provider="$_rid"
+  _attempt=0; _provider_ok=0
+  while [ "$_attempt" -lt 3 ]; do
+    _attempt=$((_attempt + 1))
+    if API_TIMEOUT=20 mihomo_api_request PUT "/providers/proxies/$_provider"; then
+      _provider_ok=1
+      break
     fi
-    sleep 1
+    [ "$_attempt" -lt 3 ] && sleep 1
   done
-  _j_orig=false; [ "$_ok_orig" = 1 ] && _j_orig=true
-  _j_stable=false; [ "$_ok_stable" = 1 ] && _j_stable=true
-  _j_ai=false; [ "$_ok_ai" = 1 ] && _j_ai=true
-  _j_full=false; [ "$_done" = 3 ] && _j_full=true
+  _j_ok=false; [ "$_provider_ok" = 1 ] && _j_ok=true
+  _refreshed=0; [ "$_provider_ok" = 1 ] && _refreshed=1
   _j_error=""
-  [ "$_ok_orig" = 1 ] || _j_error=',"error":"订阅更新失败或机场不可用"'
-  printf '{"ok":%s,"id":"%s","original":{"ok":%s,"attempts":%d},"stable":{"ok":%s,"attempts":%d},"ai":{"ok":%s,"attempts":%d},"refreshed":%d,"total":3,"full":%s%s}\n' \
-    "$_j_orig" "$_rid" "$_j_orig" "$_attempts_orig" "$_j_stable" "$_attempts_stable" "$_j_ai" "$_attempts_ai" "$_done" "$_j_full" "$_j_error"
-  if [ "$_ok_orig" = 1 ]; then return 0; fi
+  [ "$_provider_ok" = 1 ] || _j_error=',"error":"订阅更新失败或机场不可用"'
+  printf '{"ok":%s,"id":"%s","refreshed":%d,"total":1,"full":%s%s}\n' \
+    "$_j_ok" "$_rid" "$_refreshed" "$_j_ok" "$_j_error"
+  if [ "$_provider_ok" = 1 ]; then return 0; fi
   return 1
 }
 

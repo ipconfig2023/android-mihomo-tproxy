@@ -184,7 +184,9 @@ class RenderConfigTests(unittest.TestCase):
             if group["name"] in expanded:
                 self.assertIs(group["include-all-providers"], True)
         self.assertNotIn("include-all-providers", next(g for g in cfg["proxy-groups"] if g["name"] == "🎯 全球直连"))
-        self.assertEqual(cfg["proxy-providers"]["ovo"]["override"]["additional-prefix"], "[ovo] ")
+        self.assertEqual(cfg["proxy-providers"]["ovo"]["override"]["additional-prefix"], "[ovo|ovo] ")
+        if "mj" in cfg["proxy-providers"]:
+            self.assertEqual(cfg["proxy-providers"]["mj"]["override"]["additional-prefix"], "[mj|mj] ")
         self.assertEqual(cfg["proxy-groups"][0]["proxies"][:2], ["⚡ 低延迟自动", "♻️ 稳定回退"])
 
     def test_placeholder_rejected(self):
@@ -368,47 +370,6 @@ class BuildHardeningTests(unittest.TestCase):
         r = self.build("--mihomo", str(self.fake), "--output", str(self.dir / "x.zip"))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("SHA-256 mismatch", r.stdout + r.stderr)
-
-
-class AutoStrategyModelTests(unittest.TestCase):
-    """Executable specification of native mihomo fallback/url-test semantics.
-    The actual config is validated separately; this documents expected policy."""
-
-    @staticmethod
-    def fallback_pick(order, healthy):
-        for name in order:
-            if name in healthy:
-                return name
-        return None
-
-    @staticmethod
-    def url_test_pick(candidates, latencies, current=None, tolerance=80):
-        healthy = sorted((latencies[n], n) for n in candidates if latencies.get(n, 0) > 0)
-        if not healthy:
-            return None
-        best_delay, best_name = healthy[0]
-        if current in candidates and latencies.get(current, 0) > 0 and latencies[current] <= best_delay + tolerance:
-            return current
-        return best_name
-
-    def test_fallback_follows_priority_order_not_lowest_latency(self):
-        order = ["stable-keyword-A", "stable-keyword-B", "original-unbranded", "original-backup"]
-        latencies = {"stable-keyword-A": 180, "stable-keyword-B": 90, "original-unbranded": 30, "original-backup": 45}
-        self.assertEqual(self.fallback_pick(order, set(latencies)), "stable-keyword-A")
-        self.assertEqual(self.fallback_pick(order, {"stable-keyword-B", "original-unbranded", "original-backup"}), "stable-keyword-B")
-        self.assertIsNone(self.fallback_pick(order, set()))
-
-    def test_url_test_chooses_lowest_delay_and_tolerance_prevents_noise_switches(self):
-        candidates = ["stable-keyword-A", "stable-keyword-B", "original-unbranded"]
-        latencies = {"stable-keyword-A": 180, "stable-keyword-B": 90, "original-unbranded": 30}
-        self.assertEqual(self.url_test_pick(candidates, latencies), "original-unbranded")
-        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "stable-keyword-B")
-        latencies["original-unbranded"] = 10
-        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "stable-keyword-B")
-        latencies["original-unbranded"] = 9
-        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "original-unbranded")
-        latencies["stable-keyword-B"] = 0
-        self.assertEqual(self.url_test_pick(candidates, latencies, current="stable-keyword-B", tolerance=80), "original-unbranded")
 
 
 class StaticSecurityAssertions(unittest.TestCase):
@@ -606,8 +567,15 @@ class StaticSecurityAssertions(unittest.TestCase):
         # names travel over stdin and only the built-in main selector changes.
         for selection_marker in ("performNodeSelect(n.name, false)", "addStrategyAction(strategies, dialog, snap.fast", "addStrategyAction(strategies, dialog, snap.auto", "addStrategyAction(strategies, dialog, snap.failover", 'runRoot(CTL + "ui-select-node", target + "\\n")', "⚡ 低延迟自动 · 原生 url-test，80ms 容差", "♻️ 稳定回退 · 原生 fallback，按顺序故障回退", "🛡 故障转移 · 当前节点失效才切换", "🔒 手动锁定", "strategyLabel", "按顺序故障回退", "URL测速"):
             self.assertIn(selection_marker, java)
-        for guard_marker in ("if (!n.alive || n.delay <= 0)", "已禁止手动选择", "n.hasHistory", "当前不可用 · 仅有历史测速", "n.name.startsWith(prefix)"):
+        for guard_marker in ("if (!n.alive || n.delay <= 0)", "已禁止手动选择", "n.hasHistory", "当前不可用 · 仅有历史测速", "n.id.equals(snap.main.exitId)", "n.id.equals(snap.ai.exitId)", "TextView name = textView(n.name, 14, TEXT, true)"):
             self.assertIn(guard_marker, java)
+        self.assertIn('r.exitId = o.optString("exitId", "")', java)
+        refresh_ui = java[java.index("private AirportCheck airportCheckFromResponse"):java.index("private void performAirportRefresh")]
+        for stale in ("original", "stable", '"ai"'):
+            self.assertNotIn(stale, refresh_ui)
+        self.assertIn('j.optInt("refreshed", 0)', refresh_ui)
+        self.assertIn('j.optInt("total", 0)', refresh_ui)
+        self.assertIn('j.optBoolean("full", false)', refresh_ui)
         # No custom composite scoring is exposed or used for routing.
         for forbidden_scoring in ("综合分", "中位", "P95", "丢包/失败", "failRate", "consecutiveFailures", "weightedScore", "uselightgbm", "prefer-asn"):
             self.assertNotIn(forbidden_scoring, java)
@@ -659,7 +627,8 @@ class StaticSecurityAssertions(unittest.TestCase):
             self.assertIs(group["include-all-providers"], True)
             self.assertIs(group["include-all-proxies"], False)
         self.assertEqual(groups["🤖 人工智能"]["proxies"], ["🧠 AI候选", "⚡ 低延迟自动"])
-        self.assertEqual(cfg["proxy-providers"]["air1"]["override"]["additional-prefix"], "[新机场] ")
+        self.assertEqual(cfg["proxy-providers"]["ovo"]["override"]["additional-prefix"], "[ovo|OVO 机场] ")
+        self.assertEqual(cfg["proxy-providers"]["air1"]["override"]["additional-prefix"], "[air1|新机场] ")
         self.assertIs(groups["⚡ 低延迟自动"]["lazy"], False)
         for name in ("♻️ 稳定回退", "🚥 故障转移", "🧠 AI候选", "🤖 人工智能"):
             self.assertIs(groups[name]["lazy"], True)
@@ -713,14 +682,109 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertIn("cleanup_uninstall_airport_state", airports)
         self.assertIn("cleanup_uninstall_airport_state", self.read("module/uninstall.sh"))
         self.assertIn("urlvalidate.awk", airports)
-        for marker in ("original", "stable", "attempts", "_attempts_orig", "_attempts_stable", "_attempts_ai"):
-            self.assertIn(marker, airports)
+        refresh_fn = airports[airports.index("airport_refresh()"):airports.index("airports_list_json()")]
+        self.assertIn('_provider="$_rid"', refresh_fn)
+        self.assertIn('mihomo_api_request PUT "/providers/proxies/$_provider"', refresh_fn)
+        self.assertIn('"refreshed":%d,"total":1,"full":%s%s', refresh_fn)
+        self.assertNotIn("for _kind in original stable ai", refresh_fn)
+        self.assertNotIn("_stable", refresh_fn)
+        self.assertNotIn('_ai"', refresh_fn)
+        self.assertNotIn("_ai_", refresh_fn)
+        self.assertNotIn("_stable_provider.yaml", airports)
+        self.assertNotIn("_ai_provider.yaml", airports)
         lib_cleanup = self.read("module/lib.sh")
         for marker in ("tproxy_temp_register", "tproxy_temp_cleanup", "tproxy_install_cleanup_traps", "exit 129", "exit 130", "exit 143"):
             self.assertIn(marker, lib_cleanup)
         java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")
         for result_label in ("全部成功", "部分成功", "全部失败"):
             self.assertIn(result_label, java)
+
+    def test_runtime_prefix_uses_provider_id_when_display_names_collide(self):
+        gawk = shutil.which("gawk")
+        if not gawk:
+            candidate = Path(r"C:\Program Files\Git\usr\bin\gawk.exe")
+            if candidate.is_file():
+                gawk = str(candidate)
+        if not gawk or yaml is None:
+            self.skipTest("gawk and PyYAML required for runtime.awk prefix test")
+        secret = "0123456789abcdef0123456789abcdef"
+        with tempfile.TemporaryDirectory(prefix="tproxy-prefix-collision-") as tmp:
+            reg = Path(tmp) / "airports.tsv"
+            secret_path = Path(tmp) / "secret"
+            secret_path.write_text(secret, encoding="utf-8")
+            os.chmod(secret_path, 0o600)
+            reg.write_text(
+                "air1\t同名机场\thttps://a.example/sub\n"
+                "air2\t同名机场\thttps://b.example/sub\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [gawk, "-v", "secret_file=" + secret_path.as_posix(), "-f", str(ROOT / "module/runtime.awk"), str(reg), str(ROOT / "module/runtime.static.yaml")],
+                capture_output=True, text=True, encoding="utf-8", check=True,
+            )
+        cfg = yaml.safe_load(result.stdout)
+        providers = cfg["proxy-providers"]
+        self.assertEqual(list(providers), ["air1", "air2"])
+        self.assertEqual(providers["air1"]["override"]["additional-prefix"], "[air1|同名机场] ")
+        self.assertEqual(providers["air2"]["override"]["additional-prefix"], "[air2|同名机场] ")
+        for prefix in ("[air1|", "[air2|"):
+            self.assertIn(prefix, result.stdout)
+        self.assertNotIn("[ovo|", result.stdout)
+
+    def test_airport_refresh_shell_runs_exactly_one_provider_put(self):
+        bash = None
+        for candidate in (Path(r"C:\Program Files\Git\bin\bash.exe"), Path(shutil.which("bash") or "")):
+            if candidate.is_file():
+                probe = subprocess.run([str(candidate), "--version"], capture_output=True)
+                if probe.returncode == 0:
+                    bash = str(candidate)
+                    break
+        if not bash:
+            self.skipTest("bash unavailable for airport_refresh unit test")
+        build = ROOT / "build"
+        build.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="tproxy-refresh-unit-", dir=str(build)) as tmp:
+            tmp_path = Path(tmp)
+            rel = tmp_path.relative_to(ROOT).as_posix()
+            (tmp_path / "airports.tsv").write_text("air1\t同名机场\thttps://a.example/sub\n", encoding="utf-8")
+            script = r'''
+set -u
+MODDIR=module
+DATADIR="$1"
+TARGET="$2"
+# airports.sh invokes "$BUSYBOX" awk ...; env forwards to awk in this host fixture.
+BUSYBOX=env
+json_escape() { printf '%s' "$1"; }
+. "$MODDIR/airports.sh"
+is_mihomo_running() { return 0; }
+mihomo_api_request() {
+  printf '%s %s\n' "$1" "$2" >> "$TPROXY_TEST_CALLS"
+  [ "${TPROXY_TEST_RC:-0}" = "0" ]
+}
+sleep() { :; }
+airport_refresh "$TARGET"
+'''
+            for mode, rc_expected in (("0", 0), ("1", 1)):
+                calls = tmp_path / ("calls-" + mode + ".log")
+                env = os.environ.copy()
+                env.update({
+                    "TPROXY_TEST_CALLS": rel + "/" + calls.name,
+                    "TPROXY_TEST_RC": mode,
+                    "PYTHONUTF8": "1",
+                })
+                result = subprocess.run([bash, "-c", script, "bash", rel, "air1"], cwd=str(ROOT), env=env, capture_output=True)
+                self.assertEqual(result.returncode, rc_expected, result.stdout.decode("utf-8", "replace") + result.stderr.decode("utf-8", "replace"))
+                payload = json.loads(result.stdout.decode("utf-8"))
+                self.assertEqual(payload["id"], "air1")
+                self.assertEqual((payload["total"], payload["full"]), (1, mode == "0"))
+                self.assertEqual(payload["ok"], mode == "0")
+                self.assertEqual(payload["refreshed"], 1 if mode == "0" else 0)
+                self.assertFalse({"original", "stable", "ai"} & set(payload))
+                called = calls.read_text(encoding="utf-8").splitlines()
+                expected = ["PUT /providers/proxies/air1"] * (1 if mode == "0" else 3)
+                self.assertEqual(called, expected)
+                if mode == "1":
+                    self.assertIn("error", payload)
 
     def test_ui_nodes_parser_outputs_only_allowlisted_fields(self):
         gawk = shutil.which("gawk")
@@ -734,26 +798,27 @@ class StaticSecurityAssertions(unittest.TestCase):
             "proxies": {
                 "DIRECT": {"alive": True, "history": [], "type": "Direct"},
                 "🔰 节点选择": {"all": ["♻️ 稳定回退"], "now": "♻️ 稳定回退", "type": "Selector"},
-                "♻️ 稳定回退": {"all": ["日本JP-HY2", "US洛杉矶2X-Reality电信用"], "now": "日本JP-HY2", "type": "Fallback"},
-                "🤖 人工智能": {"now": "US洛杉矶2X-Reality电信用", "type": "Fallback"},
+                "♻️ 稳定回退": {"all": ["[ovo|OVO 机场] 日本JP-HY2", "[ovo|OVO 机场] US洛杉矶2X-Reality电信用"], "now": "[ovo|OVO 机场] 日本JP-HY2", "type": "Fallback"},
+                "🤖 人工智能": {"now": "[ovo|OVO 机场] US洛杉矶2X-Reality电信用", "type": "Fallback"},
             }
         }
+        ovo = "[ovo|OVO 机场] "
         providers_fixture = {
             "providers": {
                 "default": {"vehicleType": "Compatible", "proxies": [{"name": "SHOULD_NOT_OUTPUT", "type": "Vless", "alive": True}]},
                 "ovo": {
                     "name": "ovo", "vehicleType": "HTTP",
                     "proxies": [
-                        {"alive": True, "history": [{"delay": 100}, {"delay": 73}], "name": "日本JP-HY2", "type": "Hysteria2", "password": "LEAK_PASSWORD", "url": "vless://LEAK_URI"},
-                        {"alive": False, "history": [{"delay": 0}], "name": "US洛杉矶2X-Reality电信用", "type": "Vless", "uuid": "LEAK_UUID", "secret": "LEAK_SECRET"},
-                        {"alive": True, "history": [{"delay": 180}], "name": "香港-优化", "type": "Vmess", "token": "LEAK_TOKEN"},
-                        {"alive": True, "history": [], "name": "新加坡-优化-GPT", "type": "Vmess"},
-                        {"alive": False, "history": [], "name": "UnknownRegion", "type": "Trojan"},
+                        {"alive": True, "history": [{"delay": 100}, {"delay": 73}], "name": ovo + "日本JP-HY2", "type": "Hysteria2", "password": "LEAK_PASSWORD", "url": "vless://LEAK_URI"},
+                        {"alive": False, "history": [{"delay": 0}], "name": ovo + "US洛杉矶2X-Reality电信用", "type": "Vless", "uuid": "LEAK_UUID", "secret": "LEAK_SECRET"},
+                        {"alive": True, "history": [{"delay": 180}], "name": ovo + "香港-优化", "type": "Vmess", "token": "LEAK_TOKEN"},
+                        {"alive": True, "history": [], "name": ovo + "新加坡-优化-GPT", "type": "Vmess"},
+                        {"alive": False, "history": [], "name": ovo + "UnknownRegion", "type": "Trojan"},
                     ],
                 },
-                "ovo_stable": {
-                    "name": "ovo_stable", "vehicleType": "HTTP",
-                    "proxies": [{"alive": True, "history": [{"delay": 999}], "name": "日本JP-HY2", "type": "Hysteria2", "uuid": "LEAK_DUP"}],
+                "air2": {
+                    "name": "air2", "vehicleType": "HTTP",
+                    "proxies": [{"alive": True, "history": [{"delay": 999}], "name": "[air2|同名机场] 日本JP-HY2", "type": "Hysteria2", "uuid": "LEAK_DUP"}],
                 },
             }
         }
@@ -765,22 +830,24 @@ class StaticSecurityAssertions(unittest.TestCase):
             result = subprocess.run([gawk, "-f", str(ROOT / "module/nodes.awk"), str(groups_path), str(providers_path)], text=True, encoding="utf-8", capture_output=True, check=True)
         out = result.stdout
         data = json.loads(out)
-        self.assertEqual(data["main"]["exit"], "日本JP-HY2")
+        self.assertEqual(data["main"]["exit"], ovo + "日本JP-HY2")
+        self.assertEqual(data["main"]["exitId"], "ovo:" + ovo + "日本JP-HY2")
         self.assertEqual((data["main"]["region"], data["main"]["delay"], data["main"]["alive"]), ("日本", 73, True))
-        self.assertEqual(data["auto"]["exit"], "日本JP-HY2")
-        self.assertEqual((data["ai"]["exit"], data["ai"]["region"], data["ai"]["delay"], data["ai"]["alive"]), ("US洛杉矶2X-Reality电信用", "美国", 0, False))
+        self.assertEqual(data["auto"]["exit"], ovo + "日本JP-HY2")
+        self.assertEqual(data["auto"]["exitId"], "ovo:" + ovo + "日本JP-HY2")
+        self.assertEqual((data["ai"]["exit"], data["ai"]["exitId"], data["ai"]["region"], data["ai"]["delay"], data["ai"]["alive"]), (ovo + "US洛杉矶2X-Reality电信用", "ovo:" + ovo + "US洛杉矶2X-Reality电信用", "美国", 0, False))
         rows = {n["id"]: n for n in data["nodes"]}
         self.assertEqual(len(rows), 6, "same name from two providers must remain two identities")
-        self.assertEqual(rows["ovo:日本JP-HY2"]["delay"], 73)
-        self.assertEqual(rows["ovo_stable:日本JP-HY2"]["delay"], 999)
-        self.assertEqual(rows["ovo:香港-优化"]["region"], "香港")
-        self.assertEqual(rows["ovo:新加坡-优化-GPT"]["region"], "新加坡")
-        self.assertEqual(rows["ovo:UnknownRegion"]["region"], "其他")
+        self.assertEqual(rows["ovo:" + ovo + "日本JP-HY2"]["delay"], 73)
+        self.assertEqual(rows["air2:[air2|同名机场] 日本JP-HY2"]["delay"], 999)
+        self.assertEqual(rows["ovo:" + ovo + "香港-优化"]["region"], "香港")
+        self.assertEqual(rows["ovo:" + ovo + "新加坡-优化-GPT"]["region"], "新加坡")
+        self.assertEqual(rows["ovo:" + ovo + "UnknownRegion"]["region"], "其他")
         self.assertFalse(any("SHOULD_NOT_OUTPUT" in k for k in rows))
         for forbidden in ("LEAK_PASSWORD", "LEAK_URI", "LEAK_UUID", "LEAK_SECRET", "LEAK_TOKEN", "LEAK_DUP", "SHOULD_NOT_OUTPUT", "password", "uuid", "secret", "token", "vless://"):
             self.assertNotIn(forbidden, out)
-        self.assertEqual(set(data["main"]), {"group", "selected", "exit", "type", "region", "delay", "alive"})
-        self.assertEqual(set(rows["ovo:日本JP-HY2"]), {"id", "provider", "name", "type", "region", "delay", "alive", "hasHistory"})
+        self.assertEqual(set(data["main"]), {"group", "selected", "exit", "exitId", "type", "region", "delay", "alive"})
+        self.assertEqual(set(rows["ovo:" + ovo + "日本JP-HY2"]), {"id", "provider", "name", "type", "region", "delay", "alive", "hasHistory"})
 
     def test_ui_nodes_handles_abnormal_names_empty_history_duplicates_missing_fields_and_large_pools(self):
         gawk = shutil.which("gawk")
@@ -835,9 +902,15 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertEqual(rows["ovo:dup"]["delay"], 12)
         self.assertEqual(rows["mj:dup"]["delay"], 888)
         self.assertEqual(data["main"]["exit"], "dup")
+        # A colliding real wire name has no unambiguous provider owner. Fail
+        # closed instead of borrowing the first provider's latency/type/alive.
+        self.assertEqual(data["main"]["exitId"], "")
+        self.assertEqual((data["main"]["type"], data["main"]["delay"], data["main"]["alive"]), ("", -1, False))
         self.assertEqual(data["auto"]["exit"], "empty-history-alive")
+        self.assertEqual(data["auto"]["exitId"], "ovo:empty-history-alive")
         self.assertEqual((data["auto"]["delay"], data["auto"]["alive"]), (-1, True))
         self.assertEqual(data["ai"]["exit"], "empty-history-dead")
+        self.assertEqual(data["ai"]["exitId"], "ovo:empty-history-dead")
         self.assertEqual((data["ai"]["delay"], data["ai"]["alive"]), (-1, False))
         self.assertNotIn("not-real", rows)
         self.assertNotIn("missing-type", rows)
@@ -865,6 +938,8 @@ class StaticSecurityAssertions(unittest.TestCase):
         self.assertEqual(big["nodes"][0]["name"], "pool-0000")
         self.assertEqual(big["nodes"][-1]["name"], "pool-1499")
         self.assertEqual(big["providers"], [{"id": "ovo", "count": count, "alive": count}])
+        self.assertEqual(big["main"]["exitId"], "ovo:pool-0000")
+        self.assertEqual(big["ai"]["exitId"], "ovo:pool-0002")
 
 
 if __name__ == "__main__":

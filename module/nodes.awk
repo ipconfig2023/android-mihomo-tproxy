@@ -23,11 +23,11 @@ END {
   printf "],\"nodes\":["
   sep = ""
   for (i = 1; i <= NODE_COUNT; i++) {
-    key = NODE_NAMES[i]; obj = NODE_ENTRY[key]; name = NODE_RAW_NAME[key]; prov = NODE_PROVIDER_ID[key]; typ = get_str(obj, "type")
+    key = NODE_KEYS[i]; obj = NODE_ENTRY[key]; name = NODE_RAW_NAME[key]; prov = NODE_PROVIDER_ID[key]; typ = get_str(obj, "type")
     if (!is_node(typ)) continue
     delay = get_delay(obj)
     alive = get_bool(obj, "alive")
-    printf "%s{\"id\":\"%s\",\"provider\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"region\":\"%s\",\"delay\":%d,\"alive\":%s,\"hasHistory\":%s}", sep, jesc(prov ":" name), jesc(prov), jesc(name), jesc(typ), jesc(region_of(name)), delay, alive, (delay >= 0 ? "true" : "false")
+    printf "%s{\"id\":\"%s\",\"provider\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"region\":\"%s\",\"delay\":%d,\"alive\":%s,\"hasHistory\":%s}", sep, jesc(NODE_QUALIFIED[key]), jesc(prov), jesc(name), jesc(typ), jesc(region_of(name)), delay, alive, (delay >= 0 ? "true" : "false")
     sep = ","
   }
   print "]}"
@@ -160,7 +160,7 @@ function parse_provider_map(   key, start, val) {
   }
 }
 
-function parse_provider_value(val, pkey,   saveS, saveP, saveN, key, c, start, obj, name, typ, cnt, okcnt, delay) {
+function parse_provider_value(val, pkey,   saveS, saveP, saveN, key, c, start, obj, name, typ, cnt, okcnt, delay, qid) {
   saveS = S; saveP = P; saveN = N
   cnt = 0; okcnt = 0
   S = val; N = length(S); P = 1
@@ -186,11 +186,18 @@ function parse_provider_value(val, pkey,   saveS, saveP, saveN, key, c, start, o
           delay = get_delay(obj)
           if (get_bool(obj, "alive") == "true") okcnt++
         }
-        key = pkey SUBSEP name
+        key = pkey SUBSEP name; qid = pkey ":" name
         if (name != "" && is_node(typ) && !(key in NODE_ENTRY)) {
-          NODE_COUNT++; NODE_NAMES[NODE_COUNT] = key; NODE_ENTRY[key] = obj
-          NODE_RAW_NAME[key] = name; NODE_PROVIDER_ID[key] = pkey
-          if (!(name in NODE_BY_NAME)) NODE_BY_NAME[name] = key
+          NODE_COUNT++; NODE_KEYS[NODE_COUNT] = key; NODE_ENTRY[key] = obj
+          NODE_RAW_NAME[key] = name; NODE_PROVIDER_ID[key] = pkey; NODE_QUALIFIED[key] = qid
+          NODE_KEY_BY_ID[qid] = key
+          # /proxies exposes provider nodes by their real (prefixed) name only.
+          # Map that wire name to the provider-qualified identity, and mark it
+          # ambiguous instead of silently resolving to whichever provider came
+          # first if an old/hand-edited runtime produces colliding real names.
+          ACTUAL_OWNER_COUNT[name]++
+          if (ACTUAL_OWNER_COUNT[name] == 1) ACTUAL_OWNER_ID[name] = qid
+          else ACTUAL_OWNER_ID[name] = ""
         }
         skip_ws(); c = substr(S, P, 1)
         if (c == ",") { P++; continue }
@@ -284,15 +291,18 @@ function resolve(name, depth,   obj, typ, now) {
   return resolve(now, depth + 1)
 }
 
-function route_json(group,   selected, ex, obj, typ, reg, delay, alive) {
+function route_json(group,   selected, ex, obj, typ, reg, delay, alive, qid, qkey) {
   if (group in ENTRY) selected = get_str(ENTRY[group], "now")
   else selected = ""
-  ex = resolve(group, 0); obj = (ex in NODE_BY_NAME) ? NODE_ENTRY[NODE_BY_NAME[ex]] : ""
+  ex = resolve(group, 0); qid = ""; obj = ""
+  if ((ex in ACTUAL_OWNER_COUNT) && ACTUAL_OWNER_COUNT[ex] == 1) {
+    qid = ACTUAL_OWNER_ID[ex]; qkey = NODE_KEY_BY_ID[qid]; obj = NODE_ENTRY[qkey]
+  }
   typ = (obj == "") ? "" : get_str(obj, "type")
   reg = region_of(ex)
   delay = (obj == "") ? -1 : get_delay(obj)
   alive = (obj == "") ? ((ex == "DIRECT" || ex == "REJECT") ? "true" : "false") : get_bool(obj, "alive")
-  return "{\"group\":\"" jesc(group) "\",\"selected\":\"" jesc(selected) "\",\"exit\":\"" jesc(ex) "\",\"type\":\"" jesc(typ) "\",\"region\":\"" jesc(reg) "\",\"delay\":" delay ",\"alive\":" alive "}"
+  return "{\"group\":\"" jesc(group) "\",\"selected\":\"" jesc(selected) "\",\"exit\":\"" jesc(ex) "\",\"exitId\":\"" jesc(qid) "\",\"type\":\"" jesc(typ) "\",\"region\":\"" jesc(reg) "\",\"delay\":" delay ",\"alive\":" alive "}"
 }
 
 function jesc(x,   out, n, i, c, k, escaped) {
