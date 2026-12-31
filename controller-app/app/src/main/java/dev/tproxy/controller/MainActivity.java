@@ -666,7 +666,7 @@ public class MainActivity extends Activity {
         nodeRegionView.setText(flagFor(main.region) + " " + main.region);
         nodeNameView.setText(main.exit);
         setDelayPill(main.delay, main.alive, main.hasHistory);
-        boolean available = main.alive && ("DIRECT".equals(main.exit) || main.delay > 0);
+        boolean available = main.alive && ("DIRECT".equals(main.exit) || hasValidDelay(main.delay));
         nodeMetaView.setText("协议 " + typeLabel(main.type) + " · " + (available ? "● 可用" : "○ 不可用"));
         nodeAllLink.setText("全部节点 " + snap.nodes.size() + " ›");
         RouteInfo ai = snap.ai;
@@ -679,16 +679,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static boolean hasValidDelay(int delay) {
+        return ProbeStatus.validDelay(delay);
+    }
+
+    private static boolean selectable(NodeInfo n) {
+        return ProbeStatus.selectable(n.delay, n.alive, n.hasHistory);
+    }
+
     private void setDelayPill(int delay, boolean alive, boolean hasHistory) {
-        if (alive && delay > 0 && delay < 5000) {
+        ProbeStatus.State state = ProbeStatus.state(delay, alive, hasHistory);
+        if (state == ProbeStatus.State.AVAILABLE) {
             int fg = delayColor(delay);
             int bg = delay <= 180 ? ACCENT_BG : (delay <= 400 ? WARN_BG : DANGER_BG);
             nodeDelayView.setText(delay + " ms");
             nodeDelayView.setTextColor(fg);
             nodeDelayView.setBackground(rounded(bg, 10, fg, 1));
         } else {
-            String text = !alive ? "不可用" : (delay >= 5000 ? "测速超时" : (hasHistory ? "测速失败" : "待测速"));
-            boolean pending = alive && delay <= 0 && !hasHistory;
+            boolean pending = state == ProbeStatus.State.PENDING;
+            String text = ProbeStatus.label(delay, alive, hasHistory);
             int fg = pending ? WARN : DANGER;
             nodeDelayView.setText(text);
             nodeDelayView.setTextColor(fg);
@@ -704,10 +713,7 @@ public class MainActivity extends Activity {
     }
 
     private static String delayShort(int delay, boolean alive, boolean hasHistory) {
-        if (!alive) return "不可用";
-        if (delay > 0 && delay < 5000) return delay + " ms";
-        if (delay >= 5000) return "测速超时";
-        return hasHistory ? "测速失败" : "待测速";
+        return ProbeStatus.label(delay, alive, hasHistory);
     }
 
     private static String typeLabel(String type) {
@@ -842,8 +848,8 @@ public class MainActivity extends Activity {
             int ra = nodeRank(a, mainExitId, aiExitId);
             int rb = nodeRank(b, mainExitId, aiExitId);
             if (ra != rb) return Integer.compare(ra, rb);
-            boolean da = a.delay > 0;
-            boolean db = b.delay > 0;
+            boolean da = selectable(a);
+            boolean db = selectable(b);
             if (da != db) return da ? -1 : 1;
             if (da && a.delay != b.delay) return Integer.compare(a.delay, b.delay);
             int rc = a.region.compareTo(b.region);
@@ -882,7 +888,7 @@ public class MainActivity extends Activity {
         boolean ai = !aiExitId.isEmpty() && n.id.equals(aiExitId);
         if (main) return ai ? 0 : 1;
         if (ai) return 2;
-        return n.delay > 0 ? 3 : 4;
+        return selectable(n) ? 3 : 4;
     }
 
     private class NodeAdapter extends BaseAdapter {
@@ -914,14 +920,14 @@ public class MainActivity extends Activity {
             row.setClickable(true);
             row.setFocusable(true);
             row.setOnClickListener(v -> {
-                if (!n.alive || n.delay <= 0 || n.delay >= 5000) {
-                    Toast.makeText(MainActivity.this, "该节点当前不可用、测速失败或超时，已禁止手动选择", Toast.LENGTH_SHORT).show();
+                if (!selectable(n)) {
+                    Toast.makeText(MainActivity.this, "该节点当前不可用、测速失败/超时或尚未测速，已禁止手动选择", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 dialog.dismiss();
                 performNodeSelect(n.name, false);
             });
-            if (!n.alive || n.delay <= 0 || n.delay >= 5000) row.setAlpha(0.62f);
+            if (!selectable(n)) row.setAlpha(0.62f);
 
             TextView flag = textView(flagFor(n.region), 23, TEXT, false);
             flag.setGravity(Gravity.CENTER);
@@ -934,10 +940,13 @@ public class MainActivity extends Activity {
             TextView name = textView(n.name, 14, TEXT, true);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            String state = n.alive
-                    ? (n.delay > 0 && n.delay < 5000 ? "当前可用" : (n.delay >= 5000 ? "Mihomo 报告存活 · 最近测速超时" : (n.hasHistory ? "Mihomo 报告存活 · 最近测速失败" : "Mihomo 报告存活 · 待测速")))
-                    : (n.hasHistory ? "当前不可用 · 有历史测速记录" : "当前不可用");
-            TextView meta = textView(n.region + " · " + typeLabel(n.type) + " · " + state, 11, MUTED, false);
+            ProbeStatus.State state = ProbeStatus.state(n.delay, n.alive, n.hasHistory);
+            String stateText;
+            if (state == ProbeStatus.State.AVAILABLE) stateText = "当前可用";
+            else if (state == ProbeStatus.State.FAILED) stateText = "Mihomo 报告存活 · 最近测速失败/超时";
+            else if (state == ProbeStatus.State.PENDING) stateText = "Mihomo 报告存活 · 待测速";
+            else stateText = n.hasHistory ? "当前不可用 · 有历史测速记录" : "当前不可用";
+            TextView meta = textView(n.region + " · " + typeLabel(n.type) + " · " + stateText, 11, MUTED, false);
             LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             metaLp.topMargin = dp(3);
             textCol.addView(name);
@@ -950,13 +959,8 @@ public class MainActivity extends Activity {
             right.setOrientation(LinearLayout.VERTICAL);
             right.setGravity(Gravity.END);
             right.setMinimumWidth(dp(72));
-            String delayLabel;
-            int delayFg;
-            if (!n.alive) { delayLabel = "不可用"; delayFg = DANGER; }
-            else if (n.delay > 0 && n.delay < 5000) { delayLabel = n.delay + " ms"; delayFg = delayColor(n.delay); }
-            else if (n.delay >= 5000) { delayLabel = "测速超时"; delayFg = DANGER; }
-            else if (n.hasHistory) { delayLabel = "测速失败"; delayFg = DANGER; }
-            else { delayLabel = "待测速"; delayFg = WARN; }
+            String delayLabel = ProbeStatus.label(n.delay, n.alive, n.hasHistory);
+            int delayFg = state == ProbeStatus.State.AVAILABLE ? delayColor(n.delay) : (state == ProbeStatus.State.PENDING ? WARN : DANGER);
             TextView delay = textView(delayLabel, 13, delayFg, true);
             delay.setGravity(Gravity.END);
             delay.setSingleLine(true);

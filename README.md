@@ -213,7 +213,7 @@ rm -f /data/adb/modules/tproxy_meta/disable                # 解除应急停用
 
 ### Android 控制器 UI
 
-`dist/TProxyController-v1.6.1.apk` 是原生控制台（包名 `dev.tproxy.controller`，versionCode 18 / versionName 1.6.1，minSdk 26，targetSdk 35，约 82 KB，使用独立 release keystore 签名，仅侧载）。发布证书 SHA-256 指纹：`5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2`。仓库为公开仓库，代码、发布资产与文档均可公开访问。主页面、弹窗、列表及输入区的页面背景统一为纯白 `#FFFFFF`（仍保留浅蓝选中态、浅蓝状态胶囊、灰色细描边）。界面为白色背景 + 正蓝色（Royal Blue `#1D4ED8` / `#2563EB`）强调色、浅蓝选中态、深蓝文字的浅色卡片式单屏；使用用户提供的蓝色放射图标，运行状态为独立绿色呼吸灯圆点（透明度与轻微缩放循环，暂停页面时停止动画）。v1.6.1 同步单 Provider 刷新结果解析、节点 `id/exitId` 高亮与 `[provider_id|display_name]` 实际名称显示。
+`dist/TProxyController-v1.6.3.apk` 是原生控制台（包名 `dev.tproxy.controller`，versionCode 20 / versionName 1.6.3，minSdk 26，targetSdk 35，约 82 KB，使用独立 release keystore 签名，仅侧载）。发布证书 SHA-256 指纹：`5367d369d1ef5ecd2bba341dbbc5db9fa78a81bedfd6900fe22f5e23ade2cfc2`。仓库为公开仓库，代码、发布资产与文档均可公开访问。主页面、弹窗、列表及输入区的页面背景统一为纯白 `#FFFFFF`（仍保留浅蓝选中态、浅蓝状态胶囊、灰色细描边）。界面为白色背景 + 正蓝色（Royal Blue `#1D4ED8` / `#2563EB`）强调色、浅蓝选中态、深蓝文字的浅色卡片式单屏；使用用户提供的蓝色放射图标，运行状态为独立绿色呼吸灯圆点（透明度与轻微缩放循环，暂停页面时停止动画）。v1.6.3 保留单 Provider 刷新、节点 `id/exitId` 高亮与 `[provider_id|display_name]` 实际名称显示，并把探测状态判断集中到可独立测试的 `ProbeStatus`。
 
 ```text
 ┌────────────────────────────────────────────┐
@@ -268,7 +268,7 @@ cd controller-app
 # 输出 app/build/outputs/apk/release/app-release.apk
 ```
 
-当前 APK 位于公开仓库 Releases 的 `v2.7.1` 正式版资产中，也可在本地 `dist/TProxyController-v1.6.1.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
+当前 APK 位于公开仓库 Releases 的 `v2.7.3` 预发布资产中，也可在本地 `dist/TProxyController-v1.6.3.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
 
 ### 订阅更新与节点失效
 
@@ -318,7 +318,7 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 MIHOMO_TEST_BIN=/path/to/mihomo-v1.19.35 python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
-隔离的 shell 生命周期测试在 Linux/WSL（需要 `dash`、`gawk`、`flock`、`mkfifo`、`python3`）运行，不触碰真实 iptables/网络。Git Bash/MSYS 兼容运行时可用 `LC_ALL=C`、Python UTF-8 包装和无锁 `flock` 兼容桩运行除 Linux `os.fork` zombie 用例外的同一套件：
+隔离的 shell 生命周期测试完整运行需要 Linux/WSL（需要 `dash`、`gawk`、`flock`、`mkfifo`、`python3`），不触碰真实 iptables/网络。Git Bash/MSYS 配合 `LC_ALL=C`、Python UTF-8 包装和无锁 `flock` 兼容桩时可运行前 1–3c 节；第 4 节 redactor 进程归属校验依赖 `/proc/<pid>/cmdline` 包含 awk 脚本路径，MSYS 不满足该假设，守护进程会按 fail-closed 中止并恢复 DNS。这是主机环境差异，Android toybox 不受影响。主机完整回归请使用 Linux/WSL：
 
 ```bash
 bash tests/host/run.sh
@@ -345,3 +345,11 @@ GPLv3。见 `LICENSE`。mihomo 由其各自作者维护，遵循其自身许可�
 - Provider 可用计数只依据当前 `alive:true`；节点明细带 `hasHistory`，不可用但存在历史延迟时分别显示“当前不可用”和最近延迟。`alive:false` 或 `delay<=0` 的节点点击提示并禁止手动选择。
 - 只有 `⚡ 低延迟自动` 保持 `lazy:false`；其余 fallback/负载均衡/AI 组 `lazy:true`。
 - 真实 Mihomo v1.19.35 主机回环动态回归新增并通过：同名机场/节点唯一命名与 manual selection 重启持久化、单 Provider 刷新、AI 过滤池为空回退、AI 节点失效/恢复、全部节点失效后恢复、普通节点失效自动切换与恢复重新加入测速。v2.7.1 正式资产由更新后的模块源码构建，控制器 v1.6.1 使用原发布证书签名并校验；Android 真机流量/耗电仍属后续持续验收项。
+
+
+## v2.7.3：探测状态与超时语义审核修正
+
+- mihomo v1.19.35 的 Provider/组健康检查失败与超时都记录为 `delay:0`，API 不提供可区分的独立超时类型。因此统一使用「测速失败/超时」，不再声称存在单独可显示的「测速超时」状态；`alive:true delay:0 hasHistory:true` 是失败/超时，`delay:0 hasHistory:false` 才是待测速。
+- 阈值 `5000ms` 集中在 `ProbeStatus.TIMEOUT_MS`，与 `runtime.awk timeout:5000` 对齐。首页可用判断、列表排序、胶囊文案和禁选守卫共用同一状态机。`delay>=5000` 仅作为对陈旧/异常正延迟记录的防御性失效边界，不表示内核会报告独立超时值。
+- `ProbeStatusTest` 以 JVM 独立验证 1/4999/5000/5001ms、0 失败历史、无历史待测速、alive:false 及禁选守卫一致性。
+- README 与发布说明仅为未完成真机动态验收的项目保留预发布标记；v2.7.2 已补做 Ace6 首页/机场更新截图验收，v2.7.3 文案与阈值修正仍需安装后复核。

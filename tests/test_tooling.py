@@ -500,6 +500,20 @@ class StaticSecurityAssertions(unittest.TestCase):
             run = subprocess.run([java, "-cp", tmp, "dev.tproxy.controller.ModeResultTest"], check=True, capture_output=True, text=True)
             self.assertIn("ModeResultTest: 15 assertions passed", run.stdout)
 
+    def test_controller_probe_status_jvm_boundaries(self):
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if not javac or not java:
+            self.skipTest("JDK not available for ProbeStatus JVM regression")
+        with tempfile.TemporaryDirectory(prefix="tproxy-probe-test-") as tmp:
+            subprocess.run([
+                javac, "-encoding", "UTF-8", "-d", tmp,
+                str(ROOT / "controller-app/app/src/main/java/dev/tproxy/controller/ProbeStatus.java"),
+                str(ROOT / "tests/controller/ProbeStatusTest.java"),
+            ], check=True, capture_output=True, text=True)
+            run = subprocess.run([java, "-cp", tmp, "dev.tproxy.controller.ProbeStatusTest"], check=True, capture_output=True, text=True)
+            self.assertIn("ProbeStatusTest: 26 assertions passed", run.stdout)
+
     def test_controller_ui_uses_only_safe_backend_commands(self):
         java = self.read("controller-app/app/src/main/java/dev/tproxy/controller/MainActivity.java")
         for command in ("ui-status", "ui-nodes", "ui-select-node", "airports-list", "airport-add", "airport-delete", "airport-refresh", "get-packages whitelist", "ui-set-whitelist", "mode "):
@@ -567,8 +581,14 @@ class StaticSecurityAssertions(unittest.TestCase):
         # names travel over stdin and only the built-in main selector changes.
         for selection_marker in ("performNodeSelect(n.name, false)", "addStrategyAction(strategies, dialog, snap.fast", "addStrategyAction(strategies, dialog, snap.auto", "addStrategyAction(strategies, dialog, snap.failover", 'runRoot(CTL + "ui-select-node", target + "\\n")', "⚡ 低延迟自动 · 原生 url-test，80ms 容差", "♻️ 稳定回退 · 原生 fallback，按顺序故障回退", "🛡 故障转移 · 当前节点失效才切换", "🔒 手动锁定", "strategyLabel", "按顺序故障回退", "URL测速"):
             self.assertIn(selection_marker, java)
-        for guard_marker in ("if (!n.alive || n.delay <= 0 || n.delay >= 5000)", "已禁止手动选择", "n.hasHistory", "当前不可用 · 有历史测速记录", "n.id.equals(snap.main.exitId)", "n.id.equals(snap.ai.exitId)", "TextView name = textView(n.name, 14, TEXT, true)", "测速失败", "测速超时", "待测速", "个可用 / ", "renderAirportsEntry();"):
+        for guard_marker in ("if (!selectable(n))", "已禁止手动选择", "n.hasHistory", "当前不可用 · 有历史测速记录", "n.id.equals(snap.main.exitId)", "n.id.equals(snap.ai.exitId)", "TextView name = textView(n.name, 14, TEXT, true)", "ProbeStatus.state", "ProbeStatus.label", "测速失败/超时", "待测速", "个可用 / ", "renderAirportsEntry();"):
             self.assertIn(guard_marker, java)
+        # All probe threshold decisions are centralized; UI code must not
+        # maintain a separate hardcoded timeout or an unreachable label.
+        ui_no_comments = "\n".join(line for line in java.splitlines() if not line.lstrip().startswith("//"))
+        self.assertNotIn("5000", ui_no_comments)
+        self.assertNotIn('"测速超时"', java)
+        self.assertIn("static final int TIMEOUT_MS = 5000;", self.read("controller-app/app/src/main/java/dev/tproxy/controller/ProbeStatus.java"))
         # A successful refresh badge must not hide live provider counts.
         status_body = java[java.index("private String airportStatusText"):java.index("private TextView airportButton", java.index("private String airportStatusText"))]
         self.assertLess(status_body.index("ProviderStat p = providerStat"), status_body.index('if (chk != null) {'))
