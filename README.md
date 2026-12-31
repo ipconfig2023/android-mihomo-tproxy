@@ -268,7 +268,7 @@ cd controller-app
 # 输出 app/build/outputs/apk/release/app-release.apk
 ```
 
-当前 APK 位于公开仓库 Releases 的 `v2.7.3` 预发布资产中，也可在本地 `dist/TProxyController-v1.6.3.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
+当前 APK 位于公开仓库 Releases 的 `v2.7.3` 正式版资产中，也可在本地 `dist/TProxyController-v1.6.3.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
 
 ### 订阅更新与节点失效
 
@@ -352,4 +352,4 @@ GPLv3。见 `LICENSE`。mihomo 由其各自作者维护，遵循其自身许可�
 - mihomo v1.19.35 的 Provider/组健康检查失败与超时都记录为 `delay:0`，API 不提供可区分的独立超时类型。因此统一使用「测速失败/超时」，不再声称存在单独可显示的「测速超时」状态；`alive:true delay:0 hasHistory:true` 是失败/超时，`delay:0 hasHistory:false` 才是待测速。
 - 阈值 `5000ms` 集中在 `ProbeStatus.TIMEOUT_MS`，与 `runtime.awk timeout:5000` 对齐。首页可用判断、列表排序、胶囊文案和禁选守卫共用同一状态机。`delay>=5000` 仅作为对陈旧/异常正延迟记录的防御性失效边界，不表示内核会报告独立超时值。
 - `ProbeStatusTest` 以 JVM 独立验证 1/4999/5000/5001ms、0 失败历史、无历史待测速、alive:false 及禁选守卫一致性。
-- README 与发布说明仅为未完成真机动态验收的项目保留预发布标记；v2.7.2 已补做 Ace6 首页/机场更新截图验收，v2.7.3 文案与阈值修正仍需安装后复核。
+- v2.7.3 已发布为正式版。构建与离线验证包括 34 项通过、1 项动态环境测试跳过，以及独立 JVM ProbeStatusTest 的 26 个断言通过。v2.7.2 已补做 Ace6 首页和机场更新截图验收；v2.7.3 的文案与阈值修正安装复核、TPROXY 与 DNS 真机回归作为后续验收记录保留，不将未执行项目写成已通过。
