@@ -44,7 +44,7 @@ function emit_provider(key, url, pathbase, health, filter) {
   print "    proxy: DIRECT"
   print "    header:"
   print "      User-Agent:"
-  print "      - \"clash.meta/1.19.35\""
+  print "      - \"clash.meta/1.19.36\""
   print "    override:"
   # The provider ID is part of the real node name. Display names are only
   # labels and may be duplicated, while IDs are registry-unique, so every

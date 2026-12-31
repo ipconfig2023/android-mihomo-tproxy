@@ -305,7 +305,7 @@ pass "status JSON has no secret and reports policy/interface correctly"
 # allowlisted API operations on their behalf.
 if /bin/sh "$MOD/ctl.sh" get-api-secret >/dev/null 2>&1; then fail "removed get-api-secret command still exists"; fi
 api_out=$(/bin/sh "$MOD/ctl.sh" api version)
-assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","meta":true}' "ctl api version strict allowlist body"
+assert_eq "$api_out" '{"version":"v1.19.36-meta-mock","meta":true}' "ctl api version strict allowlist body"
 assert_no_sensitive "ctl api version" "$api_out"
 grep -Fq 'AUTH_CONFIG_OK mode=600' "$LOG" || fail "API auth was not supplied by a 600 curl config file"
 if grep -Fq "$SECRET" "$LOG" || grep -Fq 'Authorization: Bearer' "$LOG"; then fail "API secret appeared in curl argv/log"; fi
@@ -325,10 +325,10 @@ assert_eq "$(wc -l < "$LOG")" "$before" "invalid provider must not reach curl"
 # Even a compromised core returning extra credential/custom/URI fields cannot
 # leak: version is re-emitted from two allowlisted fields, and control ops are
 # intentionally body-less. Unknown operations are rejected before curl.
-MALICIOUS_API='{"version":"v1.19.35-meta-mock","meta":true,"secret":"'"$SECRET"'","password":"P@ssw0rd-UUID","uuid":"11111111-2222-3333-4444-555555555555","token":"SUBSCRIPTION_TOKEN_ABC","client-id":"CUSTOM_CLIENT_ID_LEAK","client-secret":"CUSTOM_CLIENT_SECRET_LEAK","api-key":"CUSTOM_API_KEY_LEAK","uri":"vless://11111111-2222-3333-4444-555555555555:P@ssw0rd-UUID@example.invalid:443?token=SUBSCRIPTION_TOKEN_ABC","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","nested":{"password":"nested-secret","rules":[]}}'
+MALICIOUS_API='{"version":"v1.19.36-meta-mock","meta":true,"secret":"'"$SECRET"'","password":"P@ssw0rd-UUID","uuid":"11111111-2222-3333-4444-555555555555","token":"SUBSCRIPTION_TOKEN_ABC","client-id":"CUSTOM_CLIENT_ID_LEAK","client-secret":"CUSTOM_CLIENT_SECRET_LEAK","api-key":"CUSTOM_API_KEY_LEAK","uri":"vless://11111111-2222-3333-4444-555555555555:P@ssw0rd-UUID@example.invalid:443?token=SUBSCRIPTION_TOKEN_ABC","url":"https://airport.invalid/sub?token=SUBSCRIPTION_TOKEN_ABC","nested":{"password":"nested-secret","rules":[]}}'
 : > "$LOG"
 api_out=$(MOCK_API_BODY="$MALICIOUS_API" /bin/sh "$MOD/ctl.sh" api version) || fail "strict API version failed"
-assert_eq "$api_out" '{"version":"v1.19.35-meta-mock","meta":true}' "version response must contain only projected fields"
+assert_eq "$api_out" '{"version":"v1.19.36-meta-mock","meta":true}' "version response must contain only projected fields"
 for needle in "$SECRET" 'CUSTOM_CLIENT_ID_LEAK' 'CUSTOM_CLIENT_SECRET_LEAK' 'CUSTOM_API_KEY_LEAK' 'vless://' 'password' 'uuid' 'token' 'url'; do
   case "$api_out" in *"$needle"*) fail "strict version response leaked forbidden material";; esac
 done

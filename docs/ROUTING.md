@@ -104,7 +104,7 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 `proxy-providers` 可配置多个机场订阅。每个机场只有一个 Provider：
 
 - `type: http`、`interval: 86400`、`proxy: DIRECT`、`path: ./<provider_id>_provider.yaml`，缓存到 profile 的 workdir；
-- `header.User-Agent: clash.meta/1.19.35`，让机场返回 Clash YAML；
+- `header.User-Agent: clash.meta/1.19.36`，让机场返回 Clash YAML；
 - `health-check` 每 300 秒测 `https://www.gstatic.com/generate_204`，结果只描述该健康检查的当前可用性与延迟；
 - `exclude-filter` 剔除「剩余流量 / 到期 / 重置 / 海外用户 / 纯IPV6」等伪节点；
 - `override.additional-prefix: "[provider_id|display_name] "`。Provider ID 在注册表中唯一，因此即使两个机场显示名相同、原始节点名也相同，Mihomo 里的真实节点名仍是 `[air1|同名机场] 共享节点` 与 `[air2|同名机场] 共享节点`。
@@ -139,14 +139,14 @@ sh /data/adb/modules/tproxy_meta/ctl.sh reload >/dev/null
 🤖 人工智能   type=fallback  proxies=[🧠 AI候选, ⚡ 低延迟自动]  lazy=true
 ```
 
-`empty-fallback: REJECT` 只作用于内层 `🧠 AI候选`。内层过滤结果为空或全部候选失效时，外层 `🤖 人工智能` 会尝试第二候选 `⚡ 低延迟自动`，不会把 AI 流量永久锁在 REJECT。真实 Mihomo v1.19.35 的本地回环动态测试已验证：
+`empty-fallback: REJECT` 只作用于内层 `🧠 AI候选`。内层过滤结果为空或全部候选失效时，外层 `🤖 人工智能` 会尝试第二候选 `⚡ 低延迟自动`，不会把 AI 流量永久锁在 REJECT。真实 Mihomo v1.19.36 的本地回环动态测试已验证：
 
 - 所有 AI 合格候选失效而普通节点健康时，外层从 `🧠 AI候选` 切到 `⚡ 低延迟自动`，实际 HTTP 请求经普通节点成功；
 - 恢复一个 AI 合格节点后，AI 路由恢复；
 - 全部节点失效后恢复普通节点，外层仍能回退并转发；
 - 订阅中完全没有 AI 合格名称时，内层候选为 `REJECT`，外层仍回退普通低延迟组。
 
-`tests/test_mihomo_dynamic.py` 使用 `module/runtime.awk` 真实生成的组配置、可控的本地回环 HTTP 代理节点和官方 Mihomo v1.19.35 二进制；只把绑定端口、订阅/测速 URL、规则和健康检查周期改为本地测试值，策略类型、filter、lazy、tolerance、max-failed-times 保持生成值。设置 `MIHOMO_TEST_BIN=/path/to/mihomo` 后运行；没有二进制时该动态套件跳过。主机回环验证不等同于 Android 真机流量/耗电验收。
+`tests/test_mihomo_dynamic.py` 使用 `module/runtime.awk` 真实生成的组配置、可控的本地回环 HTTP 代理节点和官方 Mihomo v1.19.36 二进制；只把绑定端口、订阅/测速 URL、规则和健康检查周期改为本地测试值，策略类型、filter、lazy、tolerance、max-failed-times 保持生成值。设置 `MIHOMO_TEST_BIN=/path/to/mihomo` 后运行；没有二进制时该动态套件跳过。主机回环验证不等同于 Android 真机流量/耗电验收。
 
 ### 控制器 UI 的三种模式
 
@@ -243,3 +243,6 @@ su -c 'sh /data/adb/tproxy_meta/refresh_sub.sh mj'
 - 节点身份：节点主键为 `provider_id:真实节点名`；v2.7.1 把 Provider ID 写入真实前缀，并由 `nodes.awk` 输出节点 `id` 与路由 `exitId`，控制器按 `id` 高亮。真实名仍碰撞时 fail-closed。
 - 可用性：删除用历史 delay 覆盖 alive 的逻辑，`alive` 与最近 delay 分别显示。
 - 所有自动选择均为原生机制。v2.7.1 已在真实 Mihomo v1.19.35 主机回环环境验证失效切换和恢复；Android 真机流量/耗电仍属后续持续验收项。
+
+
+- v2.7.4 升级到官方 Mihomo v1.19.36；完整 Python 套件 39 项全部通过，其中 4 项使用官方 Windows amd64 v1.19.36 执行真实回环。Android arm64 包使用同一官方标签的独立 arm64-v8 资产，不将主机动态结果表述为 Android TPROXY 真机结果。

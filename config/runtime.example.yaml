@@ -21,7 +21,7 @@ disable-keep-alive: false
 geodata-mode: false
 geo-auto-update: true
 geo-update-interval: 24
-global-ua: mihomo/1.19.35
+global-ua: mihomo/1.19.36
 hosts: {}
 tun:
   enable: false
@@ -81,7 +81,7 @@ proxy-providers:
     proxy: DIRECT
     header:
       User-Agent:
-      - clash.meta/1.19.35
+        - clash.meta/1.19.36
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204
@@ -97,7 +97,7 @@ proxy-providers:
     proxy: DIRECT
     header:
       User-Agent:
-      - clash.meta/1.19.35
+        - clash.meta/1.19.36
     health-check:
       enable: true
       url: https://www.gstatic.com/generate_204

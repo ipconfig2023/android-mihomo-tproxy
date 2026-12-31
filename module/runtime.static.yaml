@@ -21,7 +21,7 @@ disable-keep-alive: false
 geodata-mode: false
 geo-auto-update: true
 geo-update-interval: 24
-global-ua: mihomo/1.19.35
+global-ua: mihomo/1.19.36
 hosts: {}
 tun:
   enable: false

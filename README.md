@@ -11,7 +11,7 @@
 - 机型：Redmi K50 Ultra（`22081212C` / `diting`），Android 17（SDK 37），arm64-v8a
 - Magisk 31.1（31100），SELinux Enforcing
 - 内核：`iptables v1.8.11 (legacy)`，支持 `TPROXY` target 与策略路由
-- mihomo：v1.19.35 `android arm64 with_gvisor`（支持 vmess / anytls / hysteria2 / vless / ss 等订阅节点）
+- mihomo：v1.19.36 `android arm64 with_gvisor`（支持 vmess / anytls / hysteria2 / vless / ss 等订阅节点）
 - 模块基座：IGNGserver/tproxy-meta 2.0.0（GPLv3）
 - 实测：Google `generate_204` 返回 204；YouTube、GitHub、百度返回 200；Chrome 对应 UID 的流量经自动选中的节点出网；`dumpsys connectivity` 只有 WIFI/CELLULAR，无 VPN 网络；重启后自动恢复。
 
@@ -71,7 +71,7 @@ mihomo 自身：uid 0 / gid 23333，iptables 按 gid 豁免，节点/订阅/DoH 
 
 ### 1. 安装模块
 
-从 [Releases](https://github.com/ipconfig2023/android-mihomo-tproxy/releases) 下载 `TProxyMeta-mihomo-v1.19.35-arm64.zip`，在 Magisk App 中「从本地安装」后重启。首次启动模块处于停用状态，不会立即改网络。
+从 [Releases](https://github.com/ipconfig2023/android-mihomo-tproxy/releases) 下载 `TProxyMeta-mihomo-v1.19.36-arm64.zip`，在 Magisk App 中「从本地安装」后重启。首次启动模块处于停用状态，不会立即改网络。
 
 也可以自行构建（需要 Python 3）：
 
@@ -79,10 +79,10 @@ mihomo 自身：uid 0 / gid 23333，iptables 按 gid 豁免，节点/订阅/DoH 
 python scripts/build_module.py
 # 或使用已下载的二进制
 python scripts/build_module.py --mihomo /path/to/mihomo-android-arm64
-# 产物：dist/TProxyMeta-mihomo-v1.19.35-arm64.zip
+# 产物：dist/TProxyMeta-mihomo-v1.19.36-arm64.zip
 ```
 
-构建脚本会校验官方 v1.19.35 二进制的 SHA-256；仓库不存储 64MB 二进制。
+构建脚本会校验官方 v1.19.36 二进制的 SHA-256；仓库不存储约 70MB 的解压后二进制。
 
 ### 2. 本地生成私有运行配置
 
@@ -268,7 +268,7 @@ cd controller-app
 # 输出 app/build/outputs/apk/release/app-release.apk
 ```
 
-当前 APK 位于公开仓库 Releases 的 `v2.7.3` 正式版资产中，也可在本地 `dist/TProxyController-v1.6.3.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
+当前 APK 位于公开仓库 Releases 的 `v2.7.4` 正式版资产中，也可在本地 `dist/TProxyController-v1.6.3.apk` 找到（`dist/` 被 Git 忽略）。签名密钥不提交到仓库，签名通过环境变量注入；没有注入时 release 构建只生成 unsigned APK，绝不会回退到 debug 签名。CI 工作流模板位于 `controller-app/ci/controller-release.yml`（仓库维护者需用具备 `workflow` scope 的凭据把它复制到 `.github/workflows/controller-release.yml` 才会由 GitHub Actions 执行）；它通过 GitHub Secrets 注入 keystore/密码，执行 `apksigner verify --verbose --print-certs`、证书指纹比对和 `sha256sum` 校验。详见 `controller-app/RELEASE_SIGNING.md`。
 
 ### 订阅更新与节点失效
 
@@ -276,7 +276,7 @@ cd controller-app
 - 节点列表来自各机场的 `proxies`；缓存文件 `profiles/main/workdir/ovo_provider.yaml`、`mj_provider.yaml` 含节点密码，权限 600，不可提交或外传。
 - 手动刷新走 mihomo API `PUT /providers/proxies/<name>`，不断网、不重启内核。某机场临时返回 503 时，该 provider 保留上次缓存节点，其它 provider 不受影响，后续周期继续重试。
 - 默认 `⚡ 低延迟自动` 是原生 `url-test`，候选为全部未过滤 Provider 节点，Provider 自带 `health-check`（每 300 秒、`gstatic/generate_204`）；`♻️ 稳定回退`、`🚥 故障转移` 是原生 `fallback`，直接按 Provider 注册顺序故障回退。它们只描述单次健康检查可用性与延迟，不声称带宽、丢包、抖动、长连接或业务质量评分。
-- **ChatGPT / OpenAI** 走 `🤖 人工智能`（原生 `fallback`）：先使用 `🧠 AI候选`（带通用地区+协议关键词 `filter` 的原生 `url-test`），AI 候选池为空或全部失效时回退 `⚡ 低延迟自动`。`empty-fallback: REJECT` 只作用在内层，外层 fallback 仍会尝试普通低延迟组；该行为已由真实 Mihomo v1.19.35 主机回环动态测试验证，仍以真机复测作为发布门槛。
+- **ChatGPT / OpenAI** 走 `🤖 人工智能`（原生 `fallback`）：先使用 `🧠 AI候选`（带通用地区+协议关键词 `filter` 的原生 `url-test`），AI 候选池为空或全部失效时回退 `⚡ 低延迟自动`。`empty-fallback: REJECT` 只作用在内层，外层 fallback 仍会尝试普通低延迟组；该行为已由真实 Mihomo v1.19.36 主机回环动态测试验证，仍以真机复测作为发布门槛。
 - 订阅增删或重命名节点后无需改配置；分组使用 `include-all-providers: true` 自动纳入当前 Provider 节点。
 - 订阅链接更换（token 重置）时：重新执行第 2、4 步渲染并覆盖 `runtime.yaml`，再 `ctl.sh reload`。
 
@@ -305,7 +305,7 @@ cd controller-app
 6. **UID 与接口动态化**：优先解析 `cmd package list packages -U`（取主 UID，忽略多用户后缀），失败回退 `/data/system/packages.list`；Wi-Fi SSID 与活动接口动态识别，不再硬编码 `wlan0`。
 7. **IPv6/热点边界明确**：IPv4-only 拦截；白名单 App 的外部 IPv6 被 `ip6tables REJECT` 强制回落 IPv4，非白名单 IPv6 不变；不做 IPv6 代理；热点客户端流量不代理，状态 JSON 与文档明确标注。
 8. **启动/回滚/日志加固**：preflight 检查工具、`redact.awk`、状态、语义配置和 TPROXY 支持；任何启动/模式应用/规则失败都撤销半成品规则、停止进程并恢复 DNS；日志经外部 `redact.awk` 进程脱敏，API secret 用 `index()` 字面量替换而非正则；启动前等待 redactor 存活/归属健康检查，启动后再次确认，避免 FIFO 无 reader 阻塞；停止 redactor 前校验 `/proc/PID/cmdline` 归属，防止 PID 复用误杀；关闭继承锁 fd 防止 ctl 卡死。
-9. **工具链与测试**：`build_module.py` 对任何 mihomo 版本都要求 SHA-256（仅内置 v1.19.35，其他版本必须 `--sha256`）；`render-config.py` 默认 HTTPS-only；`refresh_sub.sh` 校验 provider 标识并加连接/总超时与重试；新增 host 测试与 Python 测试。
+9. **工具链与测试**：`build_module.py` 对任何 mihomo 版本都要求 SHA-256（内置 v1.19.36，其他版本必须 `--sha256`）；`render-config.py` 默认 HTTPS-only；`refresh_sub.sh` 校验 provider 标识并加连接/总超时与重试；新增 host 测试与 Python 测试。
 10. **多订阅与分流**：每个机场一个 HTTP Provider，真实节点名带 `[provider_id|display_name] ` 前缀；自动组直接使用原生 `url-test`/`fallback` 并 `include-all-providers`；AI 组为外层 fallback（内层过滤 url-test、空池不锁死外层）并回退普通低延迟组。默认 `APP_MODE=whitelist`，国内 App 在 iptables 层直接绕过。
 
 ## 测试
@@ -315,7 +315,7 @@ Python 测试（需要 PyYAML；JDK 可用时还会编译并运行控制器 `Mod
 ```bash
 python -m unittest discover -s tests -p 'test_*.py' -v
 # 真实 Mihomo 动态套件：未设置 MIHOMO_TEST_BIN 时自动跳过
-MIHOMO_TEST_BIN=/path/to/mihomo-v1.19.35 python -m unittest discover -s tests -p 'test_*.py' -v
+MIHOMO_TEST_BIN=/path/to/mihomo-v1.19.36 python -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 隔离的 shell 生命周期测试完整运行需要 Linux/WSL（需要 `dash`、`gawk`、`flock`、`mkfifo`、`python3`），不触碰真实 iptables/网络。Git Bash/MSYS 配合 `LC_ALL=C`、Python UTF-8 包装和无锁 `flock` 兼容桩时可运行前 1–3c 节；第 4 节 redactor 进程归属校验依赖 `/proc/<pid>/cmdline` 包含 awk 脚本路径，MSYS 不满足该假设，守护进程会按 fail-closed 中止并恢复 DNS。这是主机环境差异，Android toybox 不受影响。主机完整回归请使用 Linux/WSL：
@@ -324,7 +324,7 @@ MIHOMO_TEST_BIN=/path/to/mihomo-v1.19.35 python -m unittest discover -s tests -p
 bash tests/host/run.sh
 ```
 
-覆盖：语义校验、原生 url-test/fallback 结构与 lazy/tolerance、Provider 前缀全局唯一、机场刷新仅单 PUT、控制器刷新结果与 provider-qualified 高亮、`nodes.awk` 白名单字段/异常名称/重复真实名 fail-closed/同名跨机场保留/1500 节点大池、严格 URL 校验、状态/日志脱敏、API 网关临时文件清理、持久备份与卸载、UI 后端模式/白名单、`ui-nodes` 与 `ui-select-node` stdin、动态机场注册表单 Provider 与回滚。`tests/test_mihomo_dynamic.py` 另用真实 Mihomo v1.19.35 回环环境验证同名机场/节点唯一命名与选择持久化、单 Provider 刷新、AI 空过滤池回退、AI 节点失效与恢复、普通节点失效后自动切换与恢复重新测速。
+覆盖：语义校验、原生 url-test/fallback 结构与 lazy/tolerance、Provider 前缀全局唯一、机场刷新仅单 PUT、控制器刷新结果与 provider-qualified 高亮、`nodes.awk` 白名单字段/异常名称/重复真实名 fail-closed/同名跨机场保留/1500 节点大池、严格 URL 校验、状态/日志脱敏、API 网关临时文件清理、持久备份与卸载、UI 后端模式/白名单、`ui-nodes` 与 `ui-select-node` stdin、动态机场注册表单 Provider 与回滚。`tests/test_mihomo_dynamic.py` 另用真实 Mihomo v1.19.36 回环环境验证同名机场/节点唯一命名与选择持久化、单 Provider 刷新、AI 空过滤池回退、AI 节点失效与恢复、普通节点失效后自动切换与恢复重新测速。
 
 ## 许可
 
@@ -353,3 +353,11 @@ GPLv3。见 `LICENSE`。mihomo 由其各自作者维护，遵循其自身许可�
 - 阈值 `5000ms` 集中在 `ProbeStatus.TIMEOUT_MS`，与 `runtime.awk timeout:5000` 对齐。首页可用判断、列表排序、胶囊文案和禁选守卫共用同一状态机。`delay>=5000` 仅作为对陈旧/异常正延迟记录的防御性失效边界，不表示内核会报告独立超时值。
 - `ProbeStatusTest` 以 JVM 独立验证 1/4999/5000/5001ms、0 失败历史、无历史待测速、alive:false 及禁选守卫一致性。
 - v2.7.3 已发布为正式版。构建与离线验证包括 34 项通过、1 项动态环境测试跳过，以及独立 JVM ProbeStatusTest 的 26 个断言通过。v2.7.2 已补做 Ace6 首页和机场更新截图验收；v2.7.3 的文案与阈值修正安装复核、TPROXY 与 DNS 真机回归作为后续验收记录保留，不将未执行项目写成已通过。
+
+
+## v2.7.4：升级 Mihomo 内核至 v1.19.36
+
+- 打包内核来自 MetaCubeX/mihomo 官方正式发布 `v1.19.36` 的 `mihomo-android-arm64-v8-v1.19.36.gz`。官方压缩资产 SHA-256：`940699606b2e00110db6190615cac44201b7bc58ad3dac9bf5e0466a112782e2`。
+- 解压后的 ELF64 AArch64 内核大小 70,420,856 字节，SHA-256：`c6ed981640f62fe43befc6c455558c1b594869ee152199764465ef9b660f0f40`；构建脚本已内置该未压缩摘要，下载或传入错误二进制会拒绝打包。
+- 设备生成器与模板的 `global-ua`、Provider `User-Agent` 同步为 `mihomo/1.19.36`、`clash.meta/1.19.36`；模块版本为 `2.7.4 / 274`。控制器保持 `1.6.3 / 20`，功能与签名不变。
+- 官方 Windows amd64 `v1.19.36` 动态测试内核的压缩包 SHA-256 为 `be7d4d65be38412824e1e2b0a416ca05ddacaaf74153756b4f0b7285c678cde7`，解压后程序 SHA-256 为 `f57bb7a7989c0a47aa48d397d0a7bd389e04780a1d2021afb34ad84da851d9aa`。以它实际执行完整套件：39 项全部通过，其中 4 项为真实 Mihomo 回环动态回归（同名机场/节点唯一命名与手动选择持久化、单 Provider 刷新、AI 空候选回退、节点失效阈值切换与恢复）。历史 v2.7.1–v2.7.3 记录中的 v1.19.35 结论保留为当时版本事实。

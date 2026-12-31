@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dynamic regression tests against a real Mihomo binary.
 
-Set MIHOMO_TEST_BIN to a v1.19.35 executable for the host OS.  The tests use
+Set MIHOMO_TEST_BIN to a v1.19.36 executable for the host OS.  The tests use
 only loopback listeners and an isolated working directory; no real airport,
 network destination or Android device is contacted.
 
@@ -72,7 +72,7 @@ def _find_mihomo():
             if path.is_file():
                 r = subprocess.run([str(path), "-v"], capture_output=True, timeout=8)
                 version = (r.stdout + r.stderr).decode("utf-8", "replace")
-                if r.returncode == 0 and "v1.19.35" in version:
+                if r.returncode == 0 and "v1.19.36" in version:
                     return str(path)
         except (OSError, subprocess.SubprocessError):
             continue
@@ -317,7 +317,7 @@ class _Cluster:
         sub_port = self.subscription_server.server_address[1]
         for provider_id, provider in cfg["proxy-providers"].items():
             provider["url"] = "http://127.0.0.1:%d/sub/%s" % (sub_port, provider_id)
-            provider["header"] = {"User-Agent": ["clash.meta/1.19.35"]}
+            provider["header"] = {"User-Agent": ["clash.meta/1.19.36"]}
             provider["health-check"]["url"] = self.probe_url
             provider["health-check"]["interval"] = 1
         for group in cfg["proxy-groups"]:
@@ -521,7 +521,7 @@ class MihomoDynamicRegressionTests(unittest.TestCase):
         cls.mihomo = _find_mihomo()
         cls.gawk = _find_gawk()
         if not cls.mihomo:
-            raise unittest.SkipTest("set MIHOMO_TEST_BIN to a real Mihomo v1.19.35 executable")
+            raise unittest.SkipTest("set MIHOMO_TEST_BIN to a real Mihomo v1.19.36 executable")
         if not cls.gawk:
             raise unittest.SkipTest("gawk unavailable for generated runtime")
 

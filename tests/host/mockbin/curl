@@ -28,7 +28,7 @@ case "$*" in
     if [ -n "${MOCK_GROUPS_FILE:-}" ]; then BODY_FILE="$MOCK_GROUPS_FILE"
     elif [ -n "${MOCK_GROUPS_BODY:-}" ]; then BODY="$MOCK_GROUPS_BODY"; fi ;;
 esac
-if [ -z "$BODY_FILE" ] && [ -z "$BODY" ]; then BODY='{"version":"v1.19.35-meta-mock","meta":true,"mode":"rule"}'; fi
+if [ -z "$BODY_FILE" ] && [ -z "$BODY" ]; then BODY='{"version":"v1.19.36-meta-mock","meta":true,"mode":"rule"}'; fi
 if [ -n "$cfg" ]; then
   mode=$(stat -c %a "$cfg" 2>/dev/null || echo missing)
   if [ "$mode" = "600" ] && grep -Fq 'header = "Authorization: Bearer ' "$cfg" 2>/dev/null; then

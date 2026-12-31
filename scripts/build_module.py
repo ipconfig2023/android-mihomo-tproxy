@@ -20,13 +20,13 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-DEFAULT_VERSION = "v1.19.35"
+DEFAULT_VERSION = "v1.19.36"
 DEFAULT_URL = (
     "https://github.com/MetaCubeX/mihomo/releases/download/"
     "{version}/mihomo-android-arm64-v8-{version}.gz"
 )
-# SHA-256 of the uncompressed mihomo v1.19.35 android arm64 binary.
-EXPECTED_SHA256 = "e46bfa99847ccfd88e68cd5b3afc522d90b132fd7b699ea92f4527ef13f86a79"
+# SHA-256 of the uncompressed official mihomo v1.19.36 android arm64-v8 binary.
+EXPECTED_SHA256 = "c6ed981640f62fe43befc6c455558c1b594869ee152199764465ef9b660f0f40"
 
 
 def sha256_file(path: Path) -> str:
