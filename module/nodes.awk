@@ -302,7 +302,7 @@ function route_json(group,   selected, ex, obj, typ, reg, delay, alive, qid, qke
   reg = region_of(ex)
   delay = (obj == "") ? -1 : get_delay(obj)
   alive = (obj == "") ? ((ex == "DIRECT" || ex == "REJECT") ? "true" : "false") : get_bool(obj, "alive")
-  return "{\"group\":\"" jesc(group) "\",\"selected\":\"" jesc(selected) "\",\"exit\":\"" jesc(ex) "\",\"exitId\":\"" jesc(qid) "\",\"type\":\"" jesc(typ) "\",\"region\":\"" jesc(reg) "\",\"delay\":" delay ",\"alive\":" alive "}"
+  return "{\"group\":\"" jesc(group) "\",\"selected\":\"" jesc(selected) "\",\"exit\":\"" jesc(ex) "\",\"exitId\":\"" jesc(qid) "\",\"type\":\"" jesc(typ) "\",\"region\":\"" jesc(reg) "\",\"delay\":" delay ",\"alive\":" alive ",\"hasHistory\":" ((delay >= 0) ? "true" : "false") "}"
 }
 
 function jesc(x,   out, n, i, c, k, escaped) {

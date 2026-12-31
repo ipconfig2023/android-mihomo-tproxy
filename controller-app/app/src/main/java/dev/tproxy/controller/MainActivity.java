@@ -567,8 +567,8 @@ public class MainActivity extends Activity {
                 airportList.clear();
                 airportList.addAll(loadedAirports);
                 airportsLoaded = true;
-                renderAirportsEntry();
                 nodeSnapshot = snapshot;
+                renderAirportsEntry();
                 renderNodeCard();
                 setBusy(false);
                 refreshFilter();
@@ -589,6 +589,7 @@ public class MainActivity extends Activity {
                 if (j != null) applyStatus(j);
                 else showConnectionError(r.output);
                 if (snapshot != null) nodeSnapshot = snapshot;
+                renderAirportsEntry();
                 renderNodeCard();
                 setBusy(false);
             });
@@ -604,6 +605,7 @@ public class MainActivity extends Activity {
                 if (destroyed) return;
                 if (snapshot != null) {
                     nodeSnapshot = snapshot;
+                    renderAirportsEntry();
                     renderNodeCard();
                     if (openAfter) showAllNodesDialog();
                 } else if (nodeSnapshot == null) {
@@ -663,7 +665,7 @@ public class MainActivity extends Activity {
         nodeRegionView.setTextColor(TEXT);
         nodeRegionView.setText(flagFor(main.region) + " " + main.region);
         nodeNameView.setText(main.exit);
-        setDelayPill(main.delay, main.alive);
+        setDelayPill(main.delay, main.alive, main.hasHistory);
         boolean available = main.alive && ("DIRECT".equals(main.exit) || main.delay > 0);
         nodeMetaView.setText("协议 " + typeLabel(main.type) + " · " + (available ? "● 可用" : "○ 不可用"));
         nodeAllLink.setText("全部节点 " + snap.nodes.size() + " ›");
@@ -673,21 +675,24 @@ public class MainActivity extends Activity {
         } else if (ai.exit.equals(main.exit)) {
             nodeAiView.setText("AI 线路：与当前出口相同");
         } else {
-            nodeAiView.setText("AI 线路：" + flagFor(ai.region) + " " + ai.region + " · " + ai.exit + " · " + delayShort(ai.delay, ai.alive));
+            nodeAiView.setText("AI 线路：" + flagFor(ai.region) + " " + ai.region + " · " + ai.exit + " · " + delayShort(ai.delay, ai.alive, ai.hasHistory));
         }
     }
 
-    private void setDelayPill(int delay, boolean alive) {
-        if (delay > 0) {
+    private void setDelayPill(int delay, boolean alive, boolean hasHistory) {
+        if (alive && delay > 0 && delay < 5000) {
             int fg = delayColor(delay);
             int bg = delay <= 180 ? ACCENT_BG : (delay <= 400 ? WARN_BG : DANGER_BG);
             nodeDelayView.setText(delay + " ms");
             nodeDelayView.setTextColor(fg);
             nodeDelayView.setBackground(rounded(bg, 10, fg, 1));
         } else {
-            nodeDelayView.setText(alive ? "未测速" : "不可用");
-            nodeDelayView.setTextColor(alive ? WARN : DANGER);
-            nodeDelayView.setBackground(rounded(alive ? WARN_BG : DANGER_BG, 10, alive ? WARN : DANGER, 1));
+            String text = !alive ? "不可用" : (delay >= 5000 ? "测速超时" : (hasHistory ? "测速失败" : "待测速"));
+            boolean pending = alive && delay <= 0 && !hasHistory;
+            int fg = pending ? WARN : DANGER;
+            nodeDelayView.setText(text);
+            nodeDelayView.setTextColor(fg);
+            nodeDelayView.setBackground(rounded(pending ? WARN_BG : DANGER_BG, 10, fg, 1));
         }
     }
 
@@ -698,9 +703,11 @@ public class MainActivity extends Activity {
         return DANGER;
     }
 
-    private static String delayShort(int delay, boolean alive) {
-        if (delay > 0) return delay + " ms";
-        return alive ? "未测速" : "不可用";
+    private static String delayShort(int delay, boolean alive, boolean hasHistory) {
+        if (!alive) return "不可用";
+        if (delay > 0 && delay < 5000) return delay + " ms";
+        if (delay >= 5000) return "测速超时";
+        return hasHistory ? "测速失败" : "待测速";
     }
 
     private static String typeLabel(String type) {
@@ -807,7 +814,7 @@ public class MainActivity extends Activity {
         header.setPadding(dp(14), dp(14), dp(14), dp(8));
         TextView title = textView("全部节点 · " + snap.nodes.size(), 20, TEXT, true);
         header.addView(title);
-        String currentLine = snap.main == null ? "当前出口：--" : "当前出口：" + flagFor(snap.main.region) + " " + snap.main.region + " · " + snap.main.exit + " · " + delayShort(snap.main.delay, snap.main.alive);
+        String currentLine = snap.main == null ? "当前出口：--" : "当前出口：" + flagFor(snap.main.region) + " " + snap.main.region + " · " + snap.main.exit + " · " + delayShort(snap.main.delay, snap.main.alive, snap.main.hasHistory);
         TextView sub = textView(currentLine, 12, MUTED, false);
         sub.setSingleLine(true);
         sub.setEllipsize(TextUtils.TruncateAt.END);
@@ -907,14 +914,14 @@ public class MainActivity extends Activity {
             row.setClickable(true);
             row.setFocusable(true);
             row.setOnClickListener(v -> {
-                if (!n.alive || n.delay <= 0) {
-                    Toast.makeText(MainActivity.this, "该节点当前不可用或尚未测速，已禁止手动选择", Toast.LENGTH_SHORT).show();
+                if (!n.alive || n.delay <= 0 || n.delay >= 5000) {
+                    Toast.makeText(MainActivity.this, "该节点当前不可用、测速失败或超时，已禁止手动选择", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 dialog.dismiss();
                 performNodeSelect(n.name, false);
             });
-            if (!n.alive || n.delay <= 0) row.setAlpha(0.62f);
+            if (!n.alive || n.delay <= 0 || n.delay >= 5000) row.setAlpha(0.62f);
 
             TextView flag = textView(flagFor(n.region), 23, TEXT, false);
             flag.setGravity(Gravity.CENTER);
@@ -927,7 +934,9 @@ public class MainActivity extends Activity {
             TextView name = textView(n.name, 14, TEXT, true);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
-            String state = n.alive ? (n.delay > 0 ? "当前可用" : "当前可用 · 未测速") : (n.hasHistory ? "当前不可用 · 仅有历史测速" : "当前不可用");
+            String state = n.alive
+                    ? (n.delay > 0 && n.delay < 5000 ? "当前可用" : (n.delay >= 5000 ? "Mihomo 报告存活 · 最近测速超时" : (n.hasHistory ? "Mihomo 报告存活 · 最近测速失败" : "Mihomo 报告存活 · 待测速")))
+                    : (n.hasHistory ? "当前不可用 · 有历史测速记录" : "当前不可用");
             TextView meta = textView(n.region + " · " + typeLabel(n.type) + " · " + state, 11, MUTED, false);
             LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             metaLp.topMargin = dp(3);
@@ -941,7 +950,14 @@ public class MainActivity extends Activity {
             right.setOrientation(LinearLayout.VERTICAL);
             right.setGravity(Gravity.END);
             right.setMinimumWidth(dp(72));
-            TextView delay = textView(n.delay > 0 ? n.delay + " ms" : (n.alive ? "未测速" : "-- ms"), 13, delayColor(n.delay), true);
+            String delayLabel;
+            int delayFg;
+            if (!n.alive) { delayLabel = "不可用"; delayFg = DANGER; }
+            else if (n.delay > 0 && n.delay < 5000) { delayLabel = n.delay + " ms"; delayFg = delayColor(n.delay); }
+            else if (n.delay >= 5000) { delayLabel = "测速超时"; delayFg = DANGER; }
+            else if (n.hasHistory) { delayLabel = "测速失败"; delayFg = DANGER; }
+            else { delayLabel = "待测速"; delayFg = WARN; }
+            TextView delay = textView(delayLabel, 13, delayFg, true);
             delay.setGravity(Gravity.END);
             delay.setSingleLine(true);
             right.addView(delay);
@@ -970,6 +986,7 @@ public class MainActivity extends Activity {
         r.region = o.optString("region", "其他");
         r.delay = o.optInt("delay", -1);
         r.alive = o.optBoolean("alive", false);
+        r.hasHistory = o.optBoolean("hasHistory", r.delay >= 0);
         return r;
     }
 
@@ -1051,12 +1068,14 @@ public class MainActivity extends Activity {
             return;
         }
         StringBuilder names = new StringBuilder();
-        for (int i = 0; i < airportList.size() && i < 4; i++) {
+        for (int i = 0; i < airportList.size(); i++) {
             if (i > 0) names.append(" · ");
-            names.append(airportList.get(i).name);
+            AirportInfo a = airportList.get(i);
+            names.append(a.name);
+            ProviderStat p = providerStat(a.id);
+            if (p != null) names.append(" ").append(p.alive).append("/").append(p.count);
         }
-        if (airportList.size() > 4) names.append(" …");
-        airportsEntrySub.setText(airportList.size() + " 个机场 · " + names);
+        airportsEntrySub.setText(airportList.size() + " 个机场 · 可用/总数 " + names);
     }
 
     private ProviderStat providerStat(String id) {
@@ -1072,18 +1091,27 @@ public class MainActivity extends Activity {
             colorOut[0] = WARN;
             return chk.text;
         }
-        if (chk != null) {
-            colorOut[0] = "ok".equals(chk.kind) ? ACCENT : ("warn".equals(chk.kind) ? WARN : DANGER);
-            return chk.text;
-        }
         ProviderStat p = providerStat(a.id);
         if (p != null) {
             if (p.count > 0) {
+                String counts = p.alive + " 个可用 / " + p.count + " 个节点";
+                if (chk != null && "fail".equals(chk.kind)) {
+                    colorOut[0] = DANGER;
+                    return "刷新失败 · " + counts;
+                }
+                if (chk != null && "warn".equals(chk.kind)) {
+                    colorOut[0] = WARN;
+                    return "部分成功 · " + counts;
+                }
                 colorOut[0] = ACCENT;
-                return "可用 · " + p.count + " 节点 · " + p.alive + " 活跃";
+                return counts;
             }
             colorOut[0] = DANGER;
-            return "暂无可用节点";
+            return "0 个节点 · 暂无可用节点";
+        }
+        if (chk != null) {
+            colorOut[0] = "ok".equals(chk.kind) ? ACCENT : ("warn".equals(chk.kind) ? WARN : DANGER);
+            return chk.text;
         }
         colorOut[0] = MUTED;
         return "点击「更新 / 检测」查询";
@@ -1352,7 +1380,7 @@ public class MainActivity extends Activity {
             main.post(() -> {
                 airportBusy = false;
                 airportChecks.put(id, result);
-                if (snap != null) { nodeSnapshot = snap; renderNodeCard(); }
+                if (snap != null) { nodeSnapshot = snap; renderAirportsEntry(); renderNodeCard(); }
                 Toast.makeText(this, success ? "机场更新/检测完成" : result.text, Toast.LENGTH_SHORT).show();
                 if (!destroyed && !isFinishing()) showAirportsDialog();
             });
@@ -1890,6 +1918,7 @@ public class MainActivity extends Activity {
         String region;
         int delay;
         boolean alive;
+        boolean hasHistory;
     }
 
     private static class NodeInfo {

@@ -567,8 +567,11 @@ class StaticSecurityAssertions(unittest.TestCase):
         # names travel over stdin and only the built-in main selector changes.
         for selection_marker in ("performNodeSelect(n.name, false)", "addStrategyAction(strategies, dialog, snap.fast", "addStrategyAction(strategies, dialog, snap.auto", "addStrategyAction(strategies, dialog, snap.failover", 'runRoot(CTL + "ui-select-node", target + "\\n")', "⚡ 低延迟自动 · 原生 url-test，80ms 容差", "♻️ 稳定回退 · 原生 fallback，按顺序故障回退", "🛡 故障转移 · 当前节点失效才切换", "🔒 手动锁定", "strategyLabel", "按顺序故障回退", "URL测速"):
             self.assertIn(selection_marker, java)
-        for guard_marker in ("if (!n.alive || n.delay <= 0)", "已禁止手动选择", "n.hasHistory", "当前不可用 · 仅有历史测速", "n.id.equals(snap.main.exitId)", "n.id.equals(snap.ai.exitId)", "TextView name = textView(n.name, 14, TEXT, true)"):
+        for guard_marker in ("if (!n.alive || n.delay <= 0 || n.delay >= 5000)", "已禁止手动选择", "n.hasHistory", "当前不可用 · 有历史测速记录", "n.id.equals(snap.main.exitId)", "n.id.equals(snap.ai.exitId)", "TextView name = textView(n.name, 14, TEXT, true)", "测速失败", "测速超时", "待测速", "个可用 / ", "renderAirportsEntry();"):
             self.assertIn(guard_marker, java)
+        # A successful refresh badge must not hide live provider counts.
+        status_body = java[java.index("private String airportStatusText"):java.index("private TextView airportButton", java.index("private String airportStatusText"))]
+        self.assertLess(status_body.index("ProviderStat p = providerStat"), status_body.index('if (chk != null) {'))
         self.assertIn('r.exitId = o.optString("exitId", "")', java)
         refresh_ui = java[java.index("private AirportCheck airportCheckFromResponse"):java.index("private void performAirportRefresh")]
         for stale in ("original", "stable", '"ai"'):
@@ -846,7 +849,7 @@ airport_refresh "$TARGET"
         self.assertFalse(any("SHOULD_NOT_OUTPUT" in k for k in rows))
         for forbidden in ("LEAK_PASSWORD", "LEAK_URI", "LEAK_UUID", "LEAK_SECRET", "LEAK_TOKEN", "LEAK_DUP", "SHOULD_NOT_OUTPUT", "password", "uuid", "secret", "token", "vless://"):
             self.assertNotIn(forbidden, out)
-        self.assertEqual(set(data["main"]), {"group", "selected", "exit", "exitId", "type", "region", "delay", "alive"})
+        self.assertEqual(set(data["main"]), {"group", "selected", "exit", "exitId", "type", "region", "delay", "alive", "hasHistory"})
         self.assertEqual(set(rows["ovo:" + ovo + "日本JP-HY2"]), {"id", "provider", "name", "type", "region", "delay", "alive", "hasHistory"})
 
     def test_ui_nodes_handles_abnormal_names_empty_history_duplicates_missing_fields_and_large_pools(self):
